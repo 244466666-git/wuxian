@@ -1,0 +1,295 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { expect, test } from '@playwright/test'
+import { _electron as electron, type ElectronApplication, type Page } from 'playwright'
+import { startMockOpenAI } from '../helpers/mock-openai.mjs'
+import { electronExecutable } from './helpers/electron-runtime'
+
+const root = resolve(process.cwd())
+const screenshots = join(root, 'screenshots')
+
+function appEnv(rootData: string): Record<string, string> {
+  const userData = join(rootData, 'userdata')
+  const workspaces = join(rootData, 'workspaces')
+  mkdirSync(userData, { recursive: true })
+  mkdirSync(workspaces, { recursive: true })
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) env[key] = value
+  }
+  Object.assign(env, {
+    AI_GROUP_CHAT_USER_DATA: userData,
+    AI_GROUP_CHAT_WORKSPACE_ROOT: workspaces,
+    ELECTRON_ENABLE_LOGGING: '1'
+  })
+  delete env.ELECTRON_RUN_AS_NODE
+  return env
+}
+
+async function launchApp(env: Record<string, string>): Promise<ElectronApplication> {
+  const packaged = process.env.AGC_PACKAGED_EXE
+  if (packaged) {
+    return electron.launch({ executablePath: packaged, env })
+  }
+  return electron.launch({
+    args: ['.'],
+    cwd: root,
+    env,
+    executablePath: electronExecutable(root)
+  })
+}
+
+function attachDiagnostics(page: Page): void {
+  page.on('pageerror', (error) => console.error('[renderer error]', error))
+  page.on('console', (message) => {
+    if (message.type() === 'error') console.error('[renderer console]', message.text())
+  })
+}
+
+test('pull models into a group, let the master delegate, approve a tool and review', async () => {
+  test.setTimeout(150_000)
+  mkdirSync(screenshots, { recursive: true })
+  const mock = await startMockOpenAI()
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'agc-e2e-'))
+  const env = appEnv(runtimeDir)
+  let app = await launchApp(env)
+  let page = await app.firstWindow()
+  attachDiagnostics(page)
+  await expect(page.locator('.agc-onboarding')).toBeVisible({ timeout: 30_000 })
+
+  // Add a local OpenAI-compatible model service and discover its models.
+  await page.locator('.agc-rail__item', { hasText: '模型' }).click()
+  await expect(page.locator('.agc-page-header h1')).toHaveText('模型服务')
+  await page.getByRole('button', { name: '添加服务', exact: true }).click()
+  let modal = page.locator('.agc-modal')
+  await expect(modal).toBeVisible()
+  await modal.locator('.agc-preset', { hasText: '自定义 OpenAI 兼容' }).click()
+  await modal.locator('input[placeholder="例如：DeepSeek 主账号"]').fill('Mock Models')
+  await modal.locator('input[placeholder="https://api.example.com/v1"]').fill(mock.baseUrl)
+  await modal.locator('input[type="password"]').fill('sk-mock')
+  await modal.getByRole('button', { name: /测试连接并获取模型/ }).click()
+  await expect(modal.locator('.agc-test-ok')).toContainText('连接正常', { timeout: 15_000 })
+  await modal.getByRole('button', { name: '保存服务', exact: true }).click()
+  await expect(modal).toBeHidden()
+  await expect(page.locator('.agc-provider-card', { hasText: 'Mock Models' })).toBeVisible()
+
+  // Create two members backed by the mock service.
+  await page.locator('.agc-rail__item', { hasText: '成员' }).click()
+  await expect(page.locator('.agc-page-header h1')).toHaveText('AI 成员')
+  const addMember = async (name: string, role: string, model: string, persona: string): Promise<void> => {
+    await page.getByRole('button', { name: '添加成员', exact: true }).click()
+    modal = page.locator('.agc-modal')
+    await expect(modal).toBeVisible()
+    await modal.locator('input[placeholder^="例如：研究员小深"]').fill(name)
+    await modal.locator('input[placeholder^="例如：架构师"]').fill(role)
+    const select = modal.locator('select.agc-select')
+    if ((await select.inputValue()) === '') await select.selectOption({ label: 'Mock Models' })
+    await modal.locator('input.agc-input--mono').fill(model)
+    await modal.locator('textarea').fill(persona)
+    await modal.getByRole('button', { name: '保存成员', exact: true }).click()
+    await expect(modal).toBeHidden()
+  }
+  await addMember('主控小D', '主控', 'master-model', '你负责理解任务、拆解派工和验收，不领取执行任务。')
+  await addMember('执行小E', '执行工程师', 'worker-model', '你负责认真执行子任务，写入文件并用证据报告。')
+  await expect(page.locator('.agc-member-card')).toHaveCount(2)
+
+  // Create the group with plan confirmation and conservative tool policy.
+  await page.locator('.agc-rail__item', { hasText: '群聊' }).click()
+  await expect(page.locator('.agc-onboarding')).toBeVisible()
+  await expect(page.locator('.agc-toast')).toHaveCount(0, { timeout: 12_000 })
+  await page.locator('.agc-group-list__header').getByRole('button', { name: '新建群聊' }).click()
+  modal = page.locator('.agc-modal')
+  await expect(modal).toBeVisible()
+  await modal.locator('input[placeholder="例如：产品发布攻坚群"]').fill('验收测试群')
+  await modal.locator('textarea').first().fill('测试主控拆解、派工与验收。')
+  await modal.locator('.agc-member-option', { hasText: '主控小D' }).locator('.agc-member-option__main').click()
+  await modal.locator('.agc-member-option', { hasText: '执行小E' }).locator('.agc-member-option__main').click()
+  await expect(
+    modal.locator('.agc-member-option', { hasText: '主控小D' }).locator('.agc-master-pick')
+  ).toHaveText(/主控/)
+  await modal.locator('.agc-choice-grid--three .agc-choice', { hasText: '保守' }).click()
+  await page.screenshot({ path: join(screenshots, 'e2e-group-dialog.png') })
+  await modal.getByRole('button', { name: '创建群聊', exact: true }).click()
+  await expect(modal).toBeHidden()
+  await expect(page.locator('.agc-chat-header h2')).toHaveText('验收测试群', { timeout: 20_000 })
+
+  // QQ-style quick settings: both switches call the existing group update API.
+  const quickBar = page.locator('.agc-quick-bar')
+  await expect(quickBar).toBeVisible()
+  const permissionSwitch = quickBar.locator('[data-quick-control="permission"]')
+  const dispatchSwitch = quickBar.locator('[data-quick-control="dispatch"]')
+  await expect(permissionSwitch).toHaveAttribute('aria-checked', 'true')
+  await expect(permissionSwitch).toContainText('开启 · 逐次确认')
+  await expect(dispatchSwitch).toHaveAttribute('aria-checked', 'false')
+  await expect(dispatchSwitch).toContainText('先确认计划')
+
+  await dispatchSwitch.click()
+  await expect(dispatchSwitch).toHaveAttribute('aria-checked', 'true')
+  await expect(dispatchSwitch).toContainText('自动派工')
+  await dispatchSwitch.click()
+  await expect(dispatchSwitch).toHaveAttribute('aria-checked', 'false')
+  await expect(dispatchSwitch).toContainText('先确认计划')
+
+  await permissionSwitch.click()
+  const permissionDialog = page.getByRole('dialog', { name: '关闭权限问询？' })
+  await expect(permissionDialog).toBeVisible()
+  await permissionDialog.getByRole('button', { name: '关闭问询', exact: true }).click()
+  await expect(permissionDialog).toHaveCount(0)
+  await expect(permissionSwitch).toHaveAttribute('aria-checked', 'false')
+  await expect(permissionSwitch).toContainText('自动执行')
+  await permissionSwitch.click()
+  await expect(permissionSwitch).toHaveAttribute('aria-checked', 'true')
+  await expect(permissionSwitch).toContainText('逐次确认')
+
+  // Per-member reasoning effort can be changed right in the group info panel.
+  const masterMember = page.locator('.agc-aside-member', { hasText: '主控小D' })
+  await masterMember.locator('.agc-reasoning-trigger').click()
+  const effortMenu = page.locator('.agc-reasoning-menu')
+  await expect(effortMenu).toBeVisible()
+  await expect(effortMenu).toContainText('推理强度')
+  await effortMenu.locator('[data-effort="high"]').click()
+  await expect(masterMember.locator('.agc-reasoning-trigger')).toContainText('高')
+
+  const workerMember = page.locator('.agc-aside-member', { hasText: '执行小E' })
+  await workerMember.locator('.agc-reasoning-trigger').click()
+  await expect(effortMenu).toBeVisible()
+  await effortMenu.locator('[data-effort="max"]').click()
+  await expect(workerMember.locator('.agc-reasoning-trigger')).toContainText('最高')
+
+  await expect(page.locator('.agc-toast')).toHaveCount(0, { timeout: 12_000 })
+  await page.screenshot({ path: join(screenshots, 'e2e-quick-settings.png') })
+  await masterMember.locator('.agc-reasoning-trigger').click()
+  await expect(effortMenu).toBeVisible()
+  await page.screenshot({ path: join(screenshots, 'e2e-reasoning-menu.png') })
+  await page.keyboard.press('Escape')
+  await expect(effortMenu).toBeHidden()
+
+  const groupInfo = await page.evaluate(async () => {
+    const groups = await (window as unknown as {
+      api: { groups: { list: () => Promise<Array<{ id: string; name: string; workspacePath: string }>> } }
+    }).api.groups.list()
+    return groups.find((group) => group.name === '验收测试群') ?? null
+  })
+  expect(groupInfo?.workspacePath).toBeTruthy()
+
+  // Send a task. The master must propose a plan and not start work yet.
+  const composer = page.locator('.agc-composer__input')
+  await composer.fill('请让执行成员在工作区写一份 notes.txt，说明这个群的用途。')
+  await composer.press('Enter')
+  const planCard = page.locator('.agc-plan-card').first()
+  await expect(planCard).toBeVisible({ timeout: 30_000 })
+  await expect(planCard).toContainText('写交付说明')
+  await expect(planCard).toContainText('@执行小E')
+  await expect(planCard.getByRole('button', { name: /批准并开始/ })).toBeVisible()
+  await expect(page.locator('.agc-message--report')).toHaveCount(0)
+  await page.screenshot({ path: join(screenshots, 'e2e-plan-pending.png') })
+
+  // Approve. Conservative policy must ask before the worker writes the file.
+  await planCard.getByRole('button', { name: /批准并开始/ }).click()
+  const approval = page.locator('.agc-approval').first()
+  await expect(approval).toBeVisible({ timeout: 30_000 })
+  await expect(approval).toContainText('执行小E')
+  await expect(approval).toContainText('请求写入工作区文件')
+  await expect(page.locator('.agc-toast')).toHaveCount(0, { timeout: 12_000 })
+  await page.screenshot({ path: join(screenshots, 'e2e-tool-approval.png') })
+  // Clicking this button immediately disables it, swaps in a spinner and then
+  // removes the whole approval card, which can race Playwright's stability
+  // retry. The button is known to be visible and enabled at this point, so
+  // force the click and let the following assertion verify that the flow ran.
+  await approval.getByRole('button', { name: '允许本次', exact: true }).click({ force: true })
+
+  // Worker report, master review and final summary must all land in the group.
+  await expect(page.locator('.agc-message--summary')).toContainText('任务已完成', { timeout: 30_000 })
+  await expect(page.locator('.agc-message--report').last()).toContainText('notes.txt')
+  await expect(page.locator('.agc-toast')).toHaveCount(0, { timeout: 12_000 })
+  await page.screenshot({ path: join(screenshots, 'e2e-chat-completed.png') })
+  expect(readFileSync(join(groupInfo!.workspacePath, 'notes.txt'), 'utf8')).toContain('无限')
+  const requestBodies = mock.requests as Array<{ model?: string; reasoning_effort?: string }>
+  const masterRequests = requestBodies.filter((body) => body.model === 'master-model')
+  const workerRequests = requestBodies.filter((body) => body.model === 'worker-model')
+  expect(masterRequests.length).toBeGreaterThan(0)
+  expect(workerRequests.length).toBeGreaterThan(0)
+  expect(masterRequests.every((body) => body.reasoning_effort === 'high')).toBe(true)
+  expect(workerRequests.every((body) => body.reasoning_effort === 'max')).toBe(true)
+
+  // Task detail exposes execution trace, snapshot and tool output.
+  await page.locator('.agc-assignment').first().click()
+  const drawer = page.locator('.agc-drawer')
+  await expect(drawer).toBeVisible()
+  await expect(drawer).toContainText('子任务详情')
+  await expect(drawer).toContainText('执行记录')
+  await expect(drawer).toContainText('文件快照')
+  await expect(drawer.locator('.agc-snapshot')).toContainText('notes.txt')
+  await expect(drawer.locator('.agc-tool')).toContainText('写入文件')
+  await page.waitForTimeout(260)
+  await page.screenshot({ path: join(screenshots, 'e2e-task-drawer.png') })
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+
+  // Overview page lists the completed work item.
+  await page.locator('.agc-rail__item', { hasText: '任务' }).click()
+  await expect(page.locator('.agc-page-header h1')).toHaveText('任务')
+  await expect(page.locator('.agc-task-card', { hasText: '验收测试群' })).toContainText('已完成')
+  await page.screenshot({ path: join(screenshots, 'e2e-tasks.png') })
+
+  // Restart: the group, plan and final result are reloaded from SQLite.
+  await app.close()
+  app = await launchApp(env)
+  page = await app.firstWindow()
+  attachDiagnostics(page)
+  await expect(page.locator('.agc-chat-header h2')).toHaveText('验收测试群', { timeout: 30_000 })
+  await expect(page.locator('.agc-message--summary')).toContainText('任务已完成', { timeout: 20_000 })
+  await expect(page.locator('.agc-plan-card').first()).toContainText('已完成')
+  await expect(page.locator('.agc-aside-member', { hasText: '主控小D' }).locator('.agc-reasoning-trigger')).toContainText('高')
+  await expect(page.locator('.agc-aside-member', { hasText: '执行小E' }).locator('.agc-reasoning-trigger')).toContainText('最高')
+  await expect(page.locator('[data-quick-control="permission"]')).toHaveAttribute('aria-checked', 'true')
+  await expect(page.locator('[data-quick-control="permission"]')).toContainText('逐次确认')
+  await expect(page.locator('[data-quick-control="dispatch"]')).toHaveAttribute('aria-checked', 'false')
+  await expect(page.locator('[data-quick-control="dispatch"]')).toContainText('先确认计划')
+  await page.screenshot({ path: join(screenshots, 'e2e-restarted.png') })
+  await page.locator('.agc-rail__theme').click()
+  await page.waitForTimeout(300)
+  await expect(page.locator('.agc-chat-header h2')).toHaveText('验收测试群')
+  await page.screenshot({ path: join(screenshots, 'e2e-light.png') })
+  await app.close()
+  await mock.close()
+  rmSync(runtimeDir, { recursive: true, force: true })
+})
+
+test('modal fields keep focus across consecutive keystrokes', async () => {
+  test.setTimeout(60_000)
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'agc-focus-'))
+  const env = appEnv(runtimeDir)
+  const app = await launchApp(env)
+  const page = await app.firstWindow()
+  attachDiagnostics(page)
+  await expect(page.locator('.agc-onboarding')).toBeVisible({ timeout: 30_000 })
+  await expect(page).toHaveTitle('无限')
+
+  await page.locator('.agc-rail__item', { hasText: '模型' }).click()
+  await page.getByRole('button', { name: '添加服务', exact: true }).click()
+  const modal = page.locator('.agc-modal')
+  await expect(modal).toBeVisible()
+
+  // Typing one key at a time must not steal focus from the field (the modal
+  // used to re-focus its panel on every render, so only the first character
+  // would land).
+  const nameInput = modal.locator('input[placeholder="例如：DeepSeek 主账号"]')
+  await nameInput.click()
+  await nameInput.pressSequentially('LongProviderName12345')
+  await expect(nameInput).toHaveValue('LongProviderName12345')
+
+  const urlInput = modal.locator('input[placeholder="https://api.example.com/v1"]')
+  await urlInput.click()
+  await urlInput.pressSequentially('https://api.example.com/v1')
+  await expect(urlInput).toHaveValue('https://api.example.com/v1')
+
+  const modelText = modal.locator('textarea')
+  await modelText.click()
+  await modelText.pressSequentially('deepseek-chat deepseek-reasoner')
+  await expect(modelText).toHaveValue('deepseek-chat deepseek-reasoner')
+
+  await app.close()
+  rmSync(runtimeDir, { recursive: true, force: true })
+})
