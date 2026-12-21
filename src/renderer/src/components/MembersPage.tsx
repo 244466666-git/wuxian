@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Bot, Check, Pencil, Plus, Trash2, UsersRound } from 'lucide-react'
 import type { ReasoningEffort } from '../../../shared/reasoning'
+import { autoContextWindow } from '../../../shared/usage'
 import type { AgentPublic, ProviderPublic } from '../../../shared/types'
 import { AVATAR_COLORS, getErrorMessage, type AppView } from '../api'
 import { useApiMutation } from '../hooks'
@@ -40,6 +41,7 @@ function MemberDialog({
   const [providerId, setProviderId] = useState('')
   const [model, setModel] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('auto')
+  const [contextWindow, setContextWindow] = useState('')
   const [color, setColor] = useState(AVATAR_COLORS[0])
   const [error, setError] = useState('')
 
@@ -59,6 +61,7 @@ function MemberDialog({
       setProviderId(agent.providerId)
       setModel(agent.model)
       setReasoningEffort(agent.reasoningEffort)
+      setContextWindow(agent.contextWindow == null ? '' : String(agent.contextWindow))
       setColor(agent.avatarColor)
     } else {
       setName('')
@@ -67,6 +70,7 @@ function MemberDialog({
       setProviderId(providers[0]?.id ?? '')
       setModel('')
       setReasoningEffort('auto')
+      setContextWindow('')
       setColor(AVATAR_COLORS[providers.length % AVATAR_COLORS.length])
     }
     setError('')
@@ -85,6 +89,15 @@ function MemberDialog({
       setError('请选择或填写模型 ID。')
       return
     }
+    const windowText = contextWindow.trim()
+    const windowValue = windowText ? Number(windowText) : null
+    if (
+      windowValue !== null &&
+      (!/^\d+$/.test(windowText) || !Number.isSafeInteger(windowValue) || windowValue < 1 || windowValue > 1_000_000_000)
+    ) {
+      setError('上下文窗口必须是 1 到 10 亿之间的整数。')
+      return
+    }
     setError('')
     try {
       await saveMutation.mutateAsync({
@@ -95,6 +108,7 @@ function MemberDialog({
         providerId,
         model: model.trim(),
         reasoningEffort,
+        contextWindow: windowValue,
         avatarColor: color
       })
       onSaved()
@@ -105,6 +119,7 @@ function MemberDialog({
 
   const busy = saveMutation.isPending
   const listId = `agc-models-${agent?.id ?? 'new'}`
+  const autoWindow = autoContextWindow(model.trim())
 
   return (
     <Modal
@@ -246,6 +261,26 @@ function MemberDialog({
           自动表示不额外传参数；选择档位后会传给支持推理强度的模型，耗时可能随之增加。
         </span>
       </div>
+      <label className="agc-field">
+        <span className="agc-field__label">
+          上下文窗口 <em>可选，用于计算每轮的上下文占用百分比</em>
+        </span>
+        <input
+          className="agc-input agc-input--mono"
+          value={contextWindow}
+          inputMode="numeric"
+          spellCheck={false}
+          placeholder={autoWindow ? `自动识别：${autoWindow}` : '留空自动识别，或填写例如 200000'}
+          onChange={(event) => setContextWindow(event.target.value.replace(/[^\d]/g, ''))}
+        />
+        <span className="agc-field__hint">
+          {contextWindow.trim()
+            ? '将按你填写的 tokens 数计算上下文占比；留空可恢复自动识别。'
+            : autoWindow
+              ? `当前模型将按 ${autoWindow.toLocaleString('zh-CN')} tokens 自动计算；如果与实际窗口不同，可以直接填写覆盖。`
+              : '该模型未能自动识别。填写上下文窗口后，对话下方才会显示已用与剩余百分比。'}
+        </span>
+      </label>
       <label className="agc-field">
         <span className="agc-field__label">
           角色设定 <em>作为系统提示的一部分，影响拆解、派工、验收或执行风格</em>

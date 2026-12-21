@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, copyFileSync, readFileSync, statSync } from 'nod
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import { isReasoningEffort, type ReasoningEffort } from '../shared/reasoning'
+import { resolveContextWindow } from '../shared/usage'
 import type {
   AgentInput,
   AgentPublic,
@@ -27,6 +28,8 @@ import type {
   StreamPhase,
   TaskOverview,
   ToolPolicy,
+  TurnUsageInfo,
+  UsagePhase,
   WorkItemInfo
 } from '../shared/types'
 import { AgentRunner, type ToolAgentResult, type UsageSummary } from './agents'
@@ -204,6 +207,46 @@ export class AppEngine {
     return { provider, apiKey: this.decryptProviderKey(provider) }
   }
 
+  private usageRecorder(input: {
+    groupId: string
+    roundId: string
+    phase: UsagePhase
+    workItemId?: string | null
+    assignmentId?: string | null
+    runId?: string | null
+    memberId: string
+    memberName: string
+    model: string
+    providerName: string
+    contextWindow?: number | null
+  }): (usage: UsageSummary | null) => void {
+    return (usage) => {
+      const tokenCount = (value: number | undefined): number | null =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : null
+      const inputTokens = tokenCount(usage?.inputTokens)
+      const outputTokens = tokenCount(usage?.outputTokens)
+      const hasBreakdown = inputTokens !== null || outputTokens !== null
+      const contextTokens = hasBreakdown ? (inputTokens ?? 0) + (outputTokens ?? 0) : null
+      this.store.recordUsage({
+        groupId: input.groupId,
+        roundId: input.roundId,
+        workItemId: input.workItemId ?? null,
+        assignmentId: input.assignmentId ?? null,
+        runId: input.runId ?? null,
+        memberId: input.memberId,
+        memberName: input.memberName,
+        model: input.model,
+        providerName: input.providerName,
+        phase: input.phase,
+        inputTokens,
+        outputTokens,
+        totalTokens: tokenCount(usage?.totalTokens) ?? (hasBreakdown ? contextTokens : null),
+        contextTokens,
+        contextWindow: contextTokens !== null ? resolveContextWindow(input.model, input.contextWindow) : null
+      })
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Provider and member management
   // ---------------------------------------------------------------------------
@@ -275,6 +318,13 @@ export class AppEngine {
     if (!providerId) throw new Error('请选择模型服务。')
     if (!model) throw new Error('请填写或选择模型 ID。')
     if (input.id && !this.store.getAgent(input.id)) throw new Error('要编辑的 AI 成员不存在。')
+    if (
+      input.contextWindow !== undefined &&
+      input.contextWindow !== null &&
+      (!Number.isInteger(input.contextWindow) || input.contextWindow < 1 || input.contextWindow > 1_000_000_000)
+    ) {
+      throw new Error('上下文窗口必须是 1 到 10 亿之间的整数。')
+    }
     return this.store.upsertAgent({
       id: input.id,
       name,
@@ -283,6 +333,7 @@ export class AppEngine {
       providerId,
       model,
       reasoningEffort: input.reasoningEffort ?? 'auto',
+      contextWindow: input.contextWindow,
       avatarColor: normalizeColor(input.avatarColor, name)
     })
   }
@@ -541,7 +592,7 @@ export class AppEngine {
     }
   }
 
-  private postSystemMessage(groupId: string, content: string): MessageInfo {
+  private postSystemMessage(groupId: string, content: string, usage?: TurnUsageInfo | null): MessageInfo {
     const message = this.store.appendMessage({
       groupId,
       authorType: 'system',
@@ -550,14 +601,14 @@ export class AppEngine {
       authorColor: null,
       kind: 'system',
       content: truncateText(content, 4000),
-      payload: { error: content },
+      payload: { error: content, ...(usage ? { usage } : {}) },
       handled: true
     })
     this.emit({ type: 'group-changed', groupId })
     return message
   }
 
-  private postMasterText(groupId: string, text: string): MessageInfo {
+  private postMasterText(groupId: string, text: string, usage?: TurnUsageInfo | null): MessageInfo {
     const group = this.requireGroup(groupId)
     const master = group.members.find((member) => member.memberId === group.masterMemberId)
     if (!master) throw new Error('群主控不存在。')
@@ -569,7 +620,7 @@ export class AppEngine {
       authorColor: master.avatarColor,
       kind: 'text',
       content: text,
-      payload: {},
+      payload: { ...(usage ? { usage } : {}) },
       handled: true
     })
     this.emit({ type: 'group-changed', groupId })
@@ -623,7 +674,7 @@ export class AppEngine {
         try {
           await this.planForMessage(groupId, message)
         } catch (error) {
-          this.postSystemMessage(groupId, `主控规划失败：${formatError(error)}`)
+          this.postSystemMessage(groupId, `主控规划失败：${formatError(error)}`, this.store.summarizeRound(message.id))
         }
       }
     })
@@ -636,6 +687,16 @@ export class AppEngine {
     const masterAgent = this.store.getAgent(group.masterMemberId)
     if (!masterAgent) throw new Error('主控成员的资料不存在。')
     const { provider, apiKey } = this.resolveAgentRuntime(masterAgent)
+    const recordPlanUsage = this.usageRecorder({
+      groupId,
+      roundId: message.id,
+      phase: 'plan',
+      memberId: masterMember.memberId,
+      memberName: masterMember.name,
+      model: masterAgent.model,
+      providerName: masterAgent.providerName,
+      contextWindow: masterAgent.contextWindow
+    })
     const mentions = (message.payload.mentions ?? []).filter((id) => group.members.some((member) => member.memberId === id))
     const mentionedMembers = group.members.filter((member) => mentions.includes(member.memberId))
     const transcript = this.transcriptBefore(groupId, message.seq)
@@ -658,6 +719,7 @@ export class AppEngine {
           apiKey,
           modelId: masterAgent.model,
           reasoningEffort: masterAgent.reasoningEffort,
+          onUsage: recordPlanUsage,
           system: plannerSystemPrompt(masterMember.name, masterMember.role, masterAgent.persona),
           prompt: plannerUserPrompt({
             groupName: group.name,
@@ -734,12 +796,17 @@ export class AppEngine {
 
     const plan = acceptedPlan as PlanDraft | null
     if (!result.terminalAccepted || !plan) {
+      const usage = this.store.summarizeRound(message.id)
       if (lastPlanError) {
-        this.postSystemMessage(groupId, `主控生成的计划没有通过校验：${lastPlanError}`)
+        this.postSystemMessage(groupId, `主控生成的计划没有通过校验：${lastPlanError}`, usage)
       } else if (result.text.trim()) {
-        this.postMasterText(groupId, result.text.trim())
+        this.postMasterText(groupId, result.text.trim(), usage)
       } else {
-        this.postSystemMessage(groupId, '主控这次没有给出文字回复，也没有提交计划。请再发一次，或检查主控模型是否支持工具调用。')
+        this.postSystemMessage(
+          groupId,
+          '主控这次没有给出文字回复，也没有提交计划。请再发一次，或检查主控模型是否支持工具调用。',
+          usage
+        )
       }
       return
     }
@@ -1025,6 +1092,19 @@ export class AppEngine {
           const assignee = this.store.getAgent(current.assigneeId)
           if (!assignee) throw new Error('执行成员的资料不存在。')
           const { provider, apiKey } = this.resolveAgentRuntime(assignee)
+          const recordWorkerUsage = this.usageRecorder({
+            groupId: group.id,
+            roundId: workItem.sourceMessageId,
+            phase: 'execute',
+            workItemId: workItem.id,
+            assignmentId,
+            runId: run.id,
+            memberId: assignee.id,
+            memberName: assignee.name,
+            model: assignee.model,
+            providerName: assignee.providerName,
+            contextWindow: assignee.contextWindow
+          })
           const workspace = new Workspace(group.workspacePath)
           const sourceMessage = workItem.sourceMessageId
             ? this.store.getMessage(workItem.sourceMessageId)
@@ -1047,6 +1127,7 @@ export class AppEngine {
             apiKey,
             modelId: assignee.model,
             reasoningEffort: assignee.reasoningEffort,
+            onUsage: recordWorkerUsage,
             system: memberSystemPrompt({
               name: current.assigneeName,
               role: current.assigneeRole,
@@ -1243,6 +1324,20 @@ export class AppEngine {
     })
     const timeoutSignal = AbortSignal.timeout(MASTER_TIMEOUT_MS)
     const signal = AbortSignal.any([active.controller.signal, timeoutSignal])
+    const reviewRunId = newId('reviewrun')
+    const recordReviewUsage = this.usageRecorder({
+      groupId: group.id,
+      roundId: workItem.sourceMessageId,
+      phase: 'review',
+      workItemId: workItem.id,
+      assignmentId,
+      runId: reviewRunId,
+      memberId: masterMember.memberId,
+      memberName: masterMember.name,
+      model: masterAgent.model,
+      providerName: masterAgent.providerName,
+      contextWindow: masterAgent.contextWindow
+    })
 
     try {
       const result = await this.masterLock(group.id).run(async () => {
@@ -1259,6 +1354,7 @@ export class AppEngine {
           apiKey,
           modelId: masterAgent.model,
           reasoningEffort: masterAgent.reasoningEffort,
+          onUsage: recordReviewUsage,
           system: reviewerSystemPrompt(masterMember.name, masterMember.role, masterAgent.persona),
           prompt: reviewerPrompt({
             groupName: group.name,
@@ -1279,7 +1375,7 @@ export class AppEngine {
           groupId: group.id,
           workItemId: workItem.id,
           assignmentId,
-          runId: newId('reviewrun'),
+          runId: reviewRunId,
           memberId: masterMember.memberId,
           memberName: masterMember.name,
           memberColor: masterMember.avatarColor,
@@ -1406,6 +1502,17 @@ export class AppEngine {
       const masterAgent = this.store.getAgent(group.masterMemberId)
       if (!masterMember || !masterAgent) throw new Error('找不到主控。')
       const { provider, apiKey } = this.resolveAgentRuntime(masterAgent)
+      const recordSummaryUsage = this.usageRecorder({
+        groupId: group.id,
+        roundId: workItem.sourceMessageId,
+        phase: 'summary',
+        workItemId: workItem.id,
+        memberId: masterMember.memberId,
+        memberName: masterMember.name,
+        model: masterAgent.model,
+        providerName: masterAgent.providerName,
+        contextWindow: masterAgent.contextWindow
+      })
       const sourceMessage = this.store.getMessage(workItem.sourceMessageId)
       stream = this.openStream(group.id, 'summary', {
         id: masterMember.memberId,
@@ -1421,6 +1528,7 @@ export class AppEngine {
           apiKey,
           modelId: masterAgent.model,
           reasoningEffort: masterAgent.reasoningEffort,
+          onUsage: recordSummaryUsage,
           system: finalSummarySystemPrompt(),
           prompt: finalSummaryPrompt({
             groupName: group.name,
@@ -1435,6 +1543,7 @@ export class AppEngine {
       if (runtime.cancelled || controller.signal.aborted) return
       const text = result.text.trim()
       if (!text) throw new Error('主控没有生成最终汇报。')
+      const usage = this.store.summarizeRound(workItem.sourceMessageId)
       this.store.transaction(() => {
         this.store.updateWorkItem(runtime.workItemId, {
           status: 'completed',
@@ -1449,7 +1558,7 @@ export class AppEngine {
           authorColor: masterMember.avatarColor,
           kind: 'summary',
           content: text,
-          payload: {},
+          payload: usage ? { usage } : {},
           workItemId: runtime.workItemId,
           handled: true
         })
@@ -1493,6 +1602,10 @@ export class AppEngine {
     if (item.status !== 'awaiting_approval') throw new Error('只有等待确认的计划才能提交调整意见。')
     const note = feedback.trim()
     if (!note) throw new Error('请填写调整意见。')
+    const previousUsage = this.store.summarizeRound(item.sourceMessageId)
+    if (previousUsage && item.planMessageId) {
+      this.store.attachUsageToMessage(item.planMessageId, previousUsage)
+    }
     this.store.transaction(() => {
       for (const assignment of this.store.listAssignments(workItemId)) {
         if (['pending', 'blocked'].includes(assignment.status)) {
@@ -1561,7 +1674,11 @@ export class AppEngine {
       await Promise.allSettled(waits)
       this.releaseRuntime(runtime)
     }
-    this.postSystemMessage(item.groupId, `你中止了工作项「${item.title}」。`)
+    this.postSystemMessage(
+      item.groupId,
+      `你中止了工作项「${item.title}」。`,
+      this.store.summarizeRound(item.sourceMessageId)
+    )
     void this.kickGroup(item.groupId)
   }
 

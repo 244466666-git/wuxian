@@ -77,7 +77,13 @@ test('pull models into a group, let the master delegate, approve a tool and revi
   // Create two members backed by the mock service.
   await page.locator('.agc-rail__item', { hasText: '成员' }).click()
   await expect(page.locator('.agc-page-header h1')).toHaveText('AI 成员')
-  const addMember = async (name: string, role: string, model: string, persona: string): Promise<void> => {
+  const addMember = async (
+    name: string,
+    role: string,
+    model: string,
+    persona: string,
+    contextWindow: string
+  ): Promise<void> => {
     await page.getByRole('button', { name: '添加成员', exact: true }).click()
     modal = page.locator('.agc-modal')
     await expect(modal).toBeVisible()
@@ -85,13 +91,14 @@ test('pull models into a group, let the master delegate, approve a tool and revi
     await modal.locator('input[placeholder^="例如：架构师"]').fill(role)
     const select = modal.locator('select.agc-select')
     if ((await select.inputValue()) === '') await select.selectOption({ label: 'Mock Models' })
-    await modal.locator('input.agc-input--mono').fill(model)
+    await modal.locator('.agc-field', { hasText: '模型 ID' }).locator('input').fill(model)
+    await modal.locator('.agc-field', { hasText: '上下文窗口' }).locator('input').fill(contextWindow)
     await modal.locator('textarea').fill(persona)
     await modal.getByRole('button', { name: '保存成员', exact: true }).click()
     await expect(modal).toBeHidden()
   }
-  await addMember('主控小D', '主控', 'master-model', '你负责理解任务、拆解派工和验收，不领取执行任务。')
-  await addMember('执行小E', '执行工程师', 'worker-model', '你负责认真执行子任务，写入文件并用证据报告。')
+  await addMember('主控小D', '主控', 'master-model', '你负责理解任务、拆解派工和验收，不领取执行任务。', '1000')
+  await addMember('执行小E', '执行工程师', 'worker-model', '你负责认真执行子任务，写入文件并用证据报告。', '500')
   await expect(page.locator('.agc-member-card')).toHaveCount(2)
 
   // Create the group with plan confirmation and conservative tool policy.
@@ -203,6 +210,26 @@ test('pull models into a group, let the master delegate, approve a tool and revi
   await expect(page.locator('.agc-message--summary')).toContainText('任务已完成', { timeout: 30_000 })
   await expect(page.locator('.agc-message--report').last()).toContainText('notes.txt')
   await expect(page.locator('.agc-toast')).toHaveCount(0, { timeout: 12_000 })
+  const usageFooter = page.locator('.agc-message--summary .agc-usage-footer')
+  await expect(usageFooter).toBeVisible()
+  await expect(usageFooter.locator('.agc-usage-summary')).toContainText('本轮 Token')
+  await expect(usageFooter.locator('.agc-usage-summary strong')).toHaveText('2,310')
+  await expect(usageFooter.locator('.agc-usage-summary__split')).toHaveText('输入 2,100 · 输出 210')
+  await expect(usageFooter).toContainText('master-model')
+  await expect(usageFooter).toContainText('worker-model')
+  await expect(usageFooter).toContainText('上下文已用 55.0% · 剩余 45.0%')
+  await expect(usageFooter).toContainText('上下文已用 66.0% · 剩余 34.0%')
+  const usageDetails = usageFooter.locator('summary')
+  await expect(usageDetails).toContainText('用量明细')
+  await usageDetails.click()
+  await expect(usageFooter).toContainText('按阶段')
+  await expect(usageFooter).toContainText('主控规划')
+  await expect(usageFooter).toContainText('成员执行')
+  await expect(usageFooter).toContainText('主控验收')
+  await expect(usageFooter).toContainText('最终汇总')
+  await usageFooter.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: join(screenshots, 'e2e-token-usage.png') })
+  await usageDetails.click()
   await page.screenshot({ path: join(screenshots, 'e2e-chat-completed.png') })
   expect(readFileSync(join(groupInfo!.workspacePath, 'notes.txt'), 'utf8')).toContain('无限')
   const requestBodies = mock.requests as Array<{ model?: string; reasoning_effort?: string }>
@@ -240,6 +267,7 @@ test('pull models into a group, let the master delegate, approve a tool and revi
   attachDiagnostics(page)
   await expect(page.locator('.agc-chat-header h2')).toHaveText('验收测试群', { timeout: 30_000 })
   await expect(page.locator('.agc-message--summary')).toContainText('任务已完成', { timeout: 20_000 })
+  await expect(page.locator('.agc-message--summary .agc-usage-footer')).toContainText('2,310')
   await expect(page.locator('.agc-plan-card').first()).toContainText('已完成')
   await expect(page.locator('.agc-aside-member', { hasText: '主控小D' }).locator('.agc-reasoning-trigger')).toContainText('高')
   await expect(page.locator('.agc-aside-member', { hasText: '执行小E' }).locator('.agc-reasoning-trigger')).toContainText('最高')

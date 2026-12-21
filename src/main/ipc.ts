@@ -47,6 +47,7 @@ const agentInputSchema: z.ZodType<AgentInput> = z.object({
   providerId: z.string().min(1).max(200),
   model: z.string().min(1).max(300),
   reasoningEffort: reasoningEffortSchema,
+  contextWindow: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
   avatarColor: z.string().max(32)
 })
 

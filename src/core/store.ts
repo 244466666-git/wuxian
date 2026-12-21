@@ -26,13 +26,16 @@ import type {
   RunInfo,
   SnapshotInfo,
   TaskOverview,
+  TurnUsageInfo,
   ToolCallInfo,
   ToolPolicy,
+  UsagePhase,
   WorkItemInfo,
   WorkItemStatus,
   WorkOverviewItem
 } from '../shared/types'
 import { DEFAULT_REASONING_EFFORT, isReasoningEffort, type ReasoningEffort } from '../shared/reasoning'
+import { contextUsagePercent } from '../shared/usage'
 import type { PlanDraft } from './plans'
 import { newId, nowIso, parseJson, truncateText } from './util'
 
@@ -159,6 +162,7 @@ interface AgentRow {
   flavor: ProviderFlavor
   model: string
   reasoning_effort: string | null
+  context_window: number | null
   avatar_color: string
   created_at: string
   updated_at: string
@@ -420,6 +424,68 @@ const MIGRATION_2 = `
 ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto';
 `
 
+const MIGRATION_3 = `
+ALTER TABLE agents ADD COLUMN context_window INTEGER;
+CREATE TABLE IF NOT EXISTS usage_events (
+  id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  round_id TEXT NOT NULL,
+  work_item_id TEXT,
+  assignment_id TEXT,
+  run_id TEXT,
+  member_id TEXT NOT NULL,
+  member_name TEXT NOT NULL,
+  model TEXT NOT NULL,
+  provider_name TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  total_tokens INTEGER,
+  context_tokens INTEGER,
+  context_window INTEGER,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_events_round ON usage_events(group_id, round_id, created_at);
+`
+
+export interface RecordUsageInput {
+  groupId: string
+  roundId: string
+  workItemId?: string | null
+  assignmentId?: string | null
+  runId?: string | null
+  memberId: string
+  memberName: string
+  model: string
+  providerName: string
+  phase: UsagePhase
+  inputTokens: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+  contextTokens: number | null
+  contextWindow: number | null
+}
+
+interface UsageEventRow {
+  id: string
+  group_id: string
+  round_id: string
+  work_item_id: string | null
+  assignment_id: string | null
+  run_id: string | null
+  member_id: string
+  member_name: string
+  model: string
+  provider_name: string
+  phase: UsagePhase
+  input_tokens: number | null
+  output_tokens: number | null
+  total_tokens: number | null
+  context_tokens: number | null
+  context_window: number | null
+  created_at: string
+}
+
 export class Store {
   readonly db: DatabaseSync
   private transactionDepth = 0
@@ -484,6 +550,21 @@ export class Store {
       try {
         this.db.exec(MIGRATION_2)
         this.db.exec('PRAGMA user_version = 2')
+        this.db.exec('COMMIT')
+      } catch (error) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {
+          // ignore
+        }
+        throw error
+      }
+    }
+    if (version < 3) {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        this.db.exec(MIGRATION_3)
+        this.db.exec('PRAGMA user_version = 3')
         this.db.exec('COMMIT')
       } catch (error) {
         try {
@@ -604,8 +685,8 @@ export class Store {
     if (!input.id) {
       const id = newId('agent')
       this.run(
-        `INSERT INTO agents (id, name, role, persona, provider_id, model, reasoning_effort, avatar_color, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO agents (id, name, role, persona, provider_id, model, reasoning_effort, context_window, avatar_color, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           input.name,
@@ -614,6 +695,7 @@ export class Store {
           input.providerId,
           input.model,
           input.reasoningEffort ?? DEFAULT_REASONING_EFFORT,
+          input.contextWindow ?? null,
           input.avatarColor,
           now,
           now
@@ -623,8 +705,9 @@ export class Store {
     }
     const existing = this.getAgent(input.id)
     if (!existing) throw new Error('AI 成员不存在。')
+    const contextWindow = input.contextWindow === undefined ? existing.contextWindow : input.contextWindow
     this.run(
-      `UPDATE agents SET name = ?, role = ?, persona = ?, provider_id = ?, model = ?, reasoning_effort = ?, avatar_color = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE agents SET name = ?, role = ?, persona = ?, provider_id = ?, model = ?, reasoning_effort = ?, context_window = ?, avatar_color = ?, updated_at = ? WHERE id = ?`,
       [
         input.name,
         input.role,
@@ -632,6 +715,7 @@ export class Store {
         input.providerId,
         input.model,
         input.reasoningEffort ?? DEFAULT_REASONING_EFFORT,
+        contextWindow,
         input.avatarColor,
         now,
         input.id
@@ -670,6 +754,7 @@ export class Store {
       flavor: row.flavor,
       model: row.model,
       reasoningEffort: isReasoningEffort(row.reasoning_effort) ? row.reasoning_effort : DEFAULT_REASONING_EFFORT,
+      contextWindow: row.context_window ?? null,
       avatarColor: row.avatar_color,
       createdAt: row.created_at,
       updatedAt: row.updated_at
@@ -957,6 +1042,128 @@ export class Store {
 
   markMessageHandled(id: string): void {
     this.run('UPDATE messages SET handled = 1 WHERE id = ?', [id])
+  }
+
+  recordUsage(input: RecordUsageInput): void {
+    this.run(
+      `INSERT INTO usage_events
+        (id, group_id, round_id, work_item_id, assignment_id, run_id, member_id, member_name, model,
+         provider_name, phase, input_tokens, output_tokens, total_tokens, context_tokens, context_window, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        newId('usage'),
+        input.groupId,
+        input.roundId,
+        input.workItemId ?? null,
+        input.assignmentId ?? null,
+        input.runId ?? null,
+        input.memberId,
+        input.memberName,
+        input.model,
+        input.providerName,
+        input.phase,
+        input.inputTokens,
+        input.outputTokens,
+        input.totalTokens,
+        input.contextTokens,
+        input.contextWindow,
+        nowIso()
+      ]
+    )
+  }
+
+  summarizeRound(roundId: string): TurnUsageInfo | null {
+    const rows = this.all<UsageEventRow>(
+      'SELECT * FROM usage_events WHERE round_id = ? ORDER BY created_at ASC, rowid ASC',
+      [roundId]
+    )
+    if (!rows.length) return null
+
+    const models = new Map<string, TurnUsageInfo['models'][number]>()
+    const phases = new Map<UsagePhase, TurnUsageInfo['phases'][number]>()
+    let inputTokens = 0
+    let outputTokens = 0
+    let totalTokens = 0
+    let partial = false
+    let reported = 0
+
+    for (const row of rows) {
+      const key = `${row.member_id}\u0000${row.model}`
+      let model = models.get(key)
+      if (!model) {
+        model = {
+          memberId: row.member_id,
+          memberName: row.member_name,
+          model: row.model,
+          providerName: row.provider_name,
+          calls: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          context: null
+        }
+        models.set(key, model)
+      }
+
+      const hasUsage = row.input_tokens != null || row.output_tokens != null || row.total_tokens != null
+      if (!hasUsage || row.input_tokens == null || row.output_tokens == null || row.total_tokens == null) partial = true
+      if (hasUsage) reported += 1
+
+      const rowInput = row.input_tokens ?? 0
+      const rowOutput = row.output_tokens ?? 0
+      const rowTotal = row.total_tokens ?? 0
+      model.calls += 1
+      model.inputTokens += rowInput
+      model.outputTokens += rowOutput
+      model.totalTokens += rowTotal
+      inputTokens += rowInput
+      outputTokens += rowOutput
+      totalTokens += rowTotal
+
+      let phase = phases.get(row.phase)
+      if (!phase) {
+        phase = { phase: row.phase, calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+        phases.set(row.phase, phase)
+      }
+      phase.calls += 1
+      phase.inputTokens += rowInput
+      phase.outputTokens += rowOutput
+      phase.totalTokens += rowTotal
+
+      if (row.context_tokens != null && row.context_window != null) {
+        const percentages = contextUsagePercent(row.context_tokens, row.context_window)
+        if (percentages) {
+          model.context = {
+            tokens: row.context_tokens,
+            window: row.context_window,
+            ...percentages,
+            phase: row.phase,
+            recordedAt: row.created_at
+          }
+        }
+      }
+    }
+
+    return {
+      roundId,
+      calls: rows.length,
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      models: [...models.values()],
+      phases: [...phases.values()],
+      partial,
+      unavailable: reported === 0,
+      updatedAt: rows[rows.length - 1].created_at
+    }
+  }
+
+  attachUsageToMessage(messageId: string, usage: TurnUsageInfo): MessageInfo | null {
+    const row = this.get<MessageRow>('SELECT * FROM messages WHERE id = ?', [messageId])
+    if (!row) return null
+    const payload = parseJson<MessagePayload>(row.payload, {})
+    this.run('UPDATE messages SET payload = ? WHERE id = ?', [JSON.stringify({ ...payload, usage }), messageId])
+    return this.getMessage(messageId)
   }
 
   private toMessage(row: MessageRow): MessageInfo {

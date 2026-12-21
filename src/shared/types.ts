@@ -45,6 +45,7 @@ export interface AgentPublic {
   flavor: ProviderFlavor
   model: string
   reasoningEffort: ReasoningEffort
+  contextWindow: number | null
   avatarColor: string
   createdAt: string
   updatedAt: string
@@ -58,6 +59,7 @@ export interface AgentInput {
   providerId: string
   model: string
   reasoningEffort: ReasoningEffort
+  contextWindow?: number | null
   avatarColor: string
 }
 
@@ -178,6 +180,7 @@ export interface MessagePayload {
   report?: AssignmentReport
   error?: string
   title?: string
+  usage?: TurnUsageInfo
 }
 
 export interface MessageInfo {
@@ -302,6 +305,50 @@ export interface RunInfo {
   } | null
   startedAt: string
   endedAt: string | null
+}
+
+export type UsagePhase = 'plan' | 'execute' | 'review' | 'summary'
+
+export interface ContextUsageInfo {
+  tokens: number
+  window: number
+  usedPercent: number
+  remainingPercent: number
+  phase: UsagePhase
+  recordedAt: string
+}
+
+export interface ModelUsageInfo {
+  memberId: string
+  memberName: string
+  model: string
+  providerName: string
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  context: ContextUsageInfo | null
+}
+
+export interface UsagePhaseInfo {
+  phase: UsagePhase
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+}
+
+export interface TurnUsageInfo {
+  roundId: string
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  models: ModelUsageInfo[]
+  phases: UsagePhaseInfo[]
+  partial: boolean
+  unavailable: boolean
+  updatedAt: string
 }
 
 export interface ToolCallInfo {

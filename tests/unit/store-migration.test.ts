@@ -41,9 +41,13 @@ describe('Store migrations', () => {
     expect(store.listAgents()).toHaveLength(1)
     expect(store.getAgent('agent1')?.name).toBe('主控')
     expect(store.getAgent('agent1')?.reasoningEffort).toBe('auto')
+    expect(store.getAgent('agent1')?.contextWindow).toBeNull()
     expect(store.setAgentReasoningEffort('agent1', 'high').reasoningEffort).toBe('high')
     expect(
+      store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'usage_events'").get()
+    ).toBeTruthy()
+    expect(
       (store.db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined)?.user_version
-    ).toBe(2)
+    ).toBe(3)
   })
 })

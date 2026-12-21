@@ -105,6 +105,72 @@ async function propose(
 }
 
 describe('engine guardrails', () => {
+  it('collects round token usage once the final reply is stored', async () => {
+    const { engine, group } = await harness({ toolPolicy: 'standard' })
+    const agents = engine.listAgents()
+    const masterAgent = agents.find((agent) => agent.name === '主控小D')!
+    const workerAgent = agents.find((agent) => agent.name === '执行小E')!
+    engine.saveAgent({ ...masterAgent, contextWindow: 1000 })
+    engine.saveAgent({ ...workerAgent, contextWindow: 500 })
+    const proposed = await propose(engine, group.group.id)
+    engine.approvePlan(proposed.work.id)
+    await waitFor('work item to finish with usage', () => {
+      const work = engine.getGroupDetail(group.group.id).workItems.find((item) => item.id === proposed.work.id)
+      return work?.status === 'completed' ? work : null
+    })
+    const detail = engine.getGroupDetail(group.group.id)
+    const summary = detail.messages.find((message) => message.kind === 'summary')
+    const usage = summary?.payload.usage
+    expect(usage).toMatchObject({
+      calls: 5,
+      inputTokens: 2100,
+      outputTokens: 210,
+      totalTokens: 2310,
+      partial: false,
+      unavailable: false
+    })
+    expect(usage?.models).toHaveLength(2)
+    expect(usage?.models.find((model) => model.model === 'master-model')).toMatchObject({
+      memberName: '主控小D',
+      calls: 3,
+      inputTokens: 1500,
+      outputTokens: 150,
+      totalTokens: 1650,
+      context: {
+        tokens: 550,
+        window: 1000,
+        usedPercent: 55,
+        remainingPercent: 45
+      }
+    })
+    expect(usage?.models.find((model) => model.model === 'worker-model')).toMatchObject({
+      memberName: '执行小E',
+      calls: 2,
+      inputTokens: 600,
+      outputTokens: 60,
+      totalTokens: 660,
+      context: {
+        tokens: 330,
+        window: 500,
+        usedPercent: 66,
+        remainingPercent: 34
+      }
+    })
+    expect(usage?.phases.map((phase) => phase.phase)).toEqual(['plan', 'execute', 'review', 'summary'])
+    expect(usage?.phases.find((phase) => phase.phase === 'execute')).toMatchObject({
+      calls: 2,
+      inputTokens: 600,
+      outputTokens: 60,
+      totalTokens: 660
+    })
+    expect(detail.messages.filter((message) => message.payload.usage).map((message) => message.id)).toEqual([
+      summary!.id
+    ])
+    const savedAgents = engine.listAgents()
+    expect(savedAgents.find((agent) => agent.id === masterAgent.id)?.contextWindow).toBe(1000)
+    expect(savedAgents.find((agent) => agent.id === workerAgent.id)?.contextWindow).toBe(500)
+  })
+
   it('persists each member reasoning level and sends it with that member model requests', async () => {
     const { engine, group, mock } = await harness({ toolPolicy: 'standard' })
     const master = group.group.members.find((member) => member.isMaster)!
@@ -159,6 +225,13 @@ describe('engine guardrails', () => {
     expect(
       second.detail.workItems.find((item) => item.id === first.work.id)?.assignments[0].status
     ).toBe('cancelled')
+    const firstPlanMessage = second.detail.messages.find((message) => message.id === first.work.planMessageId)
+    expect(firstPlanMessage?.payload.usage).toMatchObject({
+      calls: 1,
+      inputTokens: 500,
+      outputTokens: 50,
+      totalTokens: 550
+    })
   })
 
   it('feeds master rework feedback back into the worker and finishes after an accepted retry', async () => {

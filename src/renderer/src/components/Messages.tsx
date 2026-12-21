@@ -28,6 +28,7 @@ import {
 } from '../api'
 import { Avatar, Button, EmptyState, Markdown, Spinner, StatusBadge, cx } from './ui'
 import { WorkspaceFile } from './WorkspaceFile'
+import { TokenUsageFooter } from './TokenUsage'
 
 export interface PlanActions {
   onOpenAssignment: (assignmentId: string) => void
@@ -89,9 +90,12 @@ function MessageBubble({
   if (message.kind === 'system') {
     const error = likelySystemError(message.content)
     return (
-      <div className={cx('agc-system-line', error && 'is-error')}>
-        {error ? <CircleAlert size={14} /> : <Info size={14} />}
-        <span>{message.content}</span>
+      <div className="agc-system-block">
+        <div className={cx('agc-system-line', error && 'is-error')}>
+          {error ? <CircleAlert size={14} /> : <Info size={14} />}
+          <span>{message.content}</span>
+        </div>
+        {message.payload.usage ? <TokenUsageFooter usage={message.payload.usage} /> : null}
       </div>
     )
   }
@@ -111,6 +115,7 @@ function MessageBubble({
             <time>{formatTime(message.createdAt)}</time>
           </div>
           <PlanCard workItem={workItem} actions={actions} />
+          {message.payload.usage ? <TokenUsageFooter usage={message.payload.usage} /> : null}
         </div>
       </article>
     )
@@ -162,6 +167,7 @@ function MessageBubble({
           <div className="agc-bubble agc-bubble--summary">
             <Markdown>{message.content}</Markdown>
           </div>
+          {message.payload.usage ? <TokenUsageFooter usage={message.payload.usage} /> : null}
         </div>
       </article>
     )
@@ -210,6 +216,7 @@ function MessageBubble({
             </div>
           ) : null}
         </div>
+        {message.payload.usage ? <TokenUsageFooter usage={message.payload.usage} /> : null}
       </div>
     </article>
   )
@@ -240,6 +247,7 @@ function NormalTextBubble({
         <div className="agc-bubble">
           <Markdown>{message.content}</Markdown>
         </div>
+        {message.payload.usage ? <TokenUsageFooter usage={message.payload.usage} /> : null}
       </div>
     </article>
   )
