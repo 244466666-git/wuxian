@@ -265,7 +265,7 @@ function Onboarding({
           <div>
             <FolderOpen size={17} />
             <strong>真实动手，可核对</strong>
-            <span>成员能读写群工作区和运行 PowerShell，执行记录、产物和文件快照都可以复查。</span>
+            <span>成员能读写群工作区和运行终端命令，执行记录、产物和文件快照都可以复查。</span>
           </div>
           <div>
             <ShieldCheck size={17} />

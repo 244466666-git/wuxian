@@ -1,8 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Workspace, WorkspaceError } from '../../src/core/workspace'
+import { buildShellInvocation, Workspace, WorkspaceError } from '../../src/core/workspace'
 
 const cleanups: Array<() => void> = []
 
@@ -20,6 +29,28 @@ function setup(): { root: string; outside: string; workspace: Workspace } {
   writeFileSync(join(outside, 'secret.txt'), 'hidden')
   return { root, outside, workspace: new Workspace(root) }
 }
+
+describe('Platform shell invocation', () => {
+  it('uses PowerShell with a UTF-8 preamble on Windows', () => {
+    const invocation = buildShellInvocation('Get-ChildItem', 'win32')
+    expect(invocation.file).toBe('powershell.exe')
+    expect(invocation.args).toContain('-NoLogo')
+    expect(invocation.args).toContain('-NoProfile')
+    expect(invocation.args).toContain('-Command')
+    const payload = invocation.args[invocation.args.length - 1]
+    expect(payload).toContain('UTF8')
+    expect(payload.endsWith('Get-ChildItem')).toBe(true)
+  })
+
+  it('uses a login POSIX shell on Linux and macOS', () => {
+    for (const platform of ['linux', 'darwin'] as const) {
+      const invocation = buildShellInvocation('echo hi && ls', platform)
+      expect(invocation.file).toMatch(/^\/bin\/(bash|sh)$/)
+      expect(invocation.args).toEqual(['-lc', 'echo hi && ls'])
+    }
+    expect(buildShellInvocation('echo hi', 'darwin').file).toBe('/bin/bash')
+  })
+})
 
 describe('Workspace path guard', () => {
   it('reads, writes and edits files inside the workspace', () => {
@@ -81,14 +112,33 @@ describe('Workspace path guard', () => {
     expect(existsSync(join(root, 'huge.txt'))).toBe(false)
   })
 
-  it('runs PowerShell commands in the workspace and reports exit codes', async () => {
+  it('runs commands in the workspace and reports exit codes', async () => {
     const { root, workspace } = setup()
-    const ok = await workspace.runCommand('Write-Output "hello from pwsh"; (Get-Location).Path')
+    const isWindows = process.platform === 'win32'
+    const ok = await workspace.runCommand(
+      isWindows ? 'Write-Output "hello from pwsh"; (Get-Location).Path' : 'printf "hello from sh\\n"; pwd'
+    )
     expect(ok.exitCode).toBe(0)
-    expect(ok.output).toContain('hello from pwsh')
-    expect(ok.output.toLowerCase()).toContain(join(root).toLowerCase())
+    expect(ok.output).toMatch(/hello from (pwsh|sh)/)
+    const reportedPath = ok.output.trim().split(/\r?\n/).pop() ?? ''
+    expect(realpathSync(reportedPath)).toBe(realpathSync(root))
 
     const failed = await workspace.runCommand('exit 7')
     expect(failed.exitCode).toBe(7)
   }, 30_000)
+
+  it.skipIf(process.platform === 'win32')(
+    'aborts a POSIX command and terminates its child processes',
+    async () => {
+      const { workspace } = setup()
+      const controller = new AbortController()
+      const startedAt = Date.now()
+      const pending = workspace.runCommand('sleep 30 & wait', undefined, controller.signal)
+      setTimeout(() => controller.abort(), 400)
+      const result = await pending
+      expect(result.aborted).toBe(true)
+      expect(Date.now() - startedAt).toBeLessThan(15_000)
+    },
+    20_000
+  )
 })

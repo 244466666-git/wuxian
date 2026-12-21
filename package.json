@@ -14,7 +14,11 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "package": "node scripts/package.mjs nsis",
-    "package:dir": "node scripts/package.mjs dir"
+    "package:dir": "node scripts/package.mjs dir",
+    "package:linux": "node scripts/package.mjs linux",
+    "package:linux:dir": "node scripts/package.mjs linux:dir",
+    "package:mac": "node scripts/package.mjs mac",
+    "package:mac:dir": "node scripts/package.mjs mac:dir"
   },
   "build": {
     "appId": "com.aigroupchat.desktop",
@@ -43,6 +47,47 @@
         }
       ],
       "icon": "build/icon.ico"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon-512.png",
+      "category": "Utility",
+      "maintainer": "Wuxian <wuxian@localhost>",
+      "synopsis": "无限 — 多模型协作桌面应用",
+      "description": "无限 — 把多个模型拉进群，由主控 AI 拆解任务、@派工并验收的 Electron 桌面应用",
+      "artifactName": "Wuxian-${version}-linux-${arch}.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon-512.png",
+      "category": "public.app-category.productivity",
+      "artifactName": "Wuxian-${version}-mac-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

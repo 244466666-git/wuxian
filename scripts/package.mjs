@@ -4,7 +4,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const root = process.cwd()
-const mode = process.argv[2] === 'dir' ? 'dir' : 'nsis'
+const mode = process.argv[2] ?? 'nsis'
+const builderArgsByMode = {
+  nsis: ['--win', 'nsis'],
+  dir: ['--win', '--dir'],
+  linux: ['--linux'],
+  'linux:dir': ['--linux', '--dir'],
+  mac: ['--mac'],
+  'mac:dir': ['--mac', '--dir']
+}
+const builderArgs = builderArgsByMode[mode]
+if (!builderArgs) {
+  console.error(`未知的打包目标：${mode}。可用：${Object.keys(builderArgsByMode).join(', ')}`)
+  process.exit(1)
+}
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 
@@ -31,8 +44,7 @@ if (!asciiPath) {
 
 run([
   electronBuilder,
-  '--win',
-  ...(mode === 'nsis' ? ['nsis'] : ['--dir']),
+  ...builderArgs,
   ...(asciiPath ? [] : [`--config.directories.output=${buildOutput}`])
 ])
 

@@ -53,6 +53,32 @@ export interface CommandResult {
   aborted: boolean
 }
 
+/**
+ * Pick the command interpreter for the current desktop platform.
+ *
+ * Windows keeps using PowerShell with a UTF-8 output preamble. macOS and Linux
+ * run the command through a login POSIX shell (`bash` when available, otherwise
+ * `/bin/sh`) so that the user's PATH (Homebrew, nvm, ...) is visible even when
+ * the app was started from Finder or a desktop launcher.
+ */
+export function buildShellInvocation(
+  command: string,
+  platform: NodeJS.Platform = process.platform
+): { file: string; args: string[] } {
+  if (platform === 'win32') {
+    const wrapped = `$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`
+    return {
+      file: 'powershell.exe',
+      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', wrapped]
+    }
+  }
+  const useBash = platform === 'darwin' || existsSync('/bin/bash')
+  return {
+    file: useBash ? '/bin/bash' : '/bin/sh',
+    args: ['-lc', command]
+  }
+}
+
 function normalizeForCompare(value: string): string {
   return process.platform === 'win32' ? value.toLowerCase() : value
 }
@@ -356,17 +382,22 @@ export class Workspace {
         if (/(_API_KEY|_SECRET|_TOKEN|PASSWORD|CREDENTIAL)/i.test(key)) delete env[key]
       }
       env.PYTHONIOENCODING = 'utf-8'
-      const wrappedCommand = `$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`
-      const child = spawn(
-        'powershell.exe',
-        ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', wrappedCommand],
-        { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
-      )
+      const isWindows = process.platform === 'win32'
+      const invocation = buildShellInvocation(command)
+      const child = spawn(invocation.file, invocation.args, {
+        cwd,
+        env,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        // POSIX: own process group so a timeout or abort can terminate the shell's children too.
+        detached: !isWindows
+      })
       let stdout = ''
       let stderr = ''
       let timedOut = false
       let aborted = false
       let finished = false
+      let forceKillTimer: NodeJS.Timeout | undefined
       const onAbort = (): void => {
         aborted = true
         killTree()
@@ -376,6 +407,7 @@ export class Workspace {
         if (finished) return
         finished = true
         clearTimeout(timer)
+        if (forceKillTimer) clearTimeout(forceKillTimer)
         signal?.removeEventListener('abort', onAbort)
         let output = `${stdout}${stderr}${extra}`.trim()
         if (!output) output = '(命令没有输出)'
@@ -384,24 +416,45 @@ export class Workspace {
       }
       const killTree = (): void => {
         if (!child.pid) return
-        try {
-          const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-            windowsHide: true,
-            stdio: 'ignore'
-          })
-          killer.on('error', () => {
+        if (isWindows) {
+          try {
+            const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+              windowsHide: true,
+              stdio: 'ignore'
+            })
+            killer.on('error', () => {
+              try {
+                child.kill()
+              } catch {
+                // ignore
+              }
+            })
+          } catch {
             try {
               child.kill()
             } catch {
               // ignore
             }
-          })
-        } catch {
-          try {
-            child.kill()
-          } catch {
-            // ignore
           }
+          return
+        }
+        // Negative PID targets every process in the group created by `detached: true`.
+        const killGroup = (signal: NodeJS.Signals): void => {
+          if (!child.pid) return
+          try {
+            process.kill(-child.pid, signal)
+          } catch {
+            try {
+              child.kill(signal)
+            } catch {
+              // The process may already have exited.
+            }
+          }
+        }
+        killGroup('SIGTERM')
+        if (!forceKillTimer) {
+          forceKillTimer = setTimeout(() => killGroup('SIGKILL'), 3000)
+          forceKillTimer.unref?.()
         }
       }
       const timer = setTimeout(() => {

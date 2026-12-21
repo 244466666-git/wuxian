@@ -1,0 +1,122 @@
+name: 构建并发布 Linux / macOS 安装包
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cross-platform-0.5.0
+    tags:
+      - 'v*-crossplatform*'
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm typecheck
+
+      - name: 单元与集成测试
+        run: pnpm test
+
+      - name: 打包 AppImage 与 deb
+        run: pnpm package:linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wuxian-linux-x64
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: error
+
+      - name: 创建 Linux 版 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          TAG="v${VERSION}-linux-x64"
+          NOTES="基于 ${VERSION} 的 Linux x64 构建，包含 AppImage 与 deb。原有 Windows v${VERSION} 发布保持不变。"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/*.AppImage dist/*.deb --clobber
+          else
+            gh release create "${TAG}" dist/*.AppImage dist/*.deb \
+              --target "${GITHUB_SHA}" \
+              --title "无限 ${VERSION} · Linux x64（跨平台版）" \
+              --prerelease \
+              --notes "${NOTES}"
+          fi
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm typecheck
+
+      - name: 单元与集成测试
+        run: pnpm test
+
+      - name: 构建 macOS 通用 .app（不签名）
+        run: pnpm package:mac:dir
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Ad-hoc 签名并生成 dmg 与 zip
+        run: bash scripts/package-mac-adhoc.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wuxian-macos-universal
+          path: |
+            dist/artifacts/*.dmg
+            dist/artifacts/*.zip
+          if-no-files-found: error
+
+      - name: 创建 macOS 版 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          TAG="v${VERSION}-macos-universal"
+          NOTES="基于 ${VERSION} 的 macOS 通用构建（Apple Silicon 与 Intel，ad-hoc 签名、未公证）。原有 Windows v${VERSION} 发布保持不变。"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/artifacts/*.dmg dist/artifacts/*.zip --clobber
+          else
+            gh release create "${TAG}" dist/artifacts/*.dmg dist/artifacts/*.zip \
+              --target "${GITHUB_SHA}" \
+              --title "无限 ${VERSION} · macOS Universal（跨平台版）" \
+              --prerelease \
+              --notes "${NOTES}"
+          fi

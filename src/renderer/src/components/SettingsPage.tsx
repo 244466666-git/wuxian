@@ -119,7 +119,7 @@ export function SettingsPage({
             <ShieldCheck size={16} />
             <span>
               <strong>密钥只在主进程</strong>
-              API Key 使用 Windows 安全存储加密，不会传入页面，也不会传给成员执行的命令环境。
+              API Key 使用系统安全存储加密，不会传入页面，也不会传给成员执行的命令环境。
             </span>
           </li>
           <li>
@@ -133,7 +133,7 @@ export function SettingsPage({
             <ShieldCheck size={16} />
             <span>
               <strong>命令不是硬沙箱</strong>
-              运行 PowerShell 可以访问工作区之外。默认要求逐条确认，只有显式选择“全自动”才会跳过；不要在不信任的目录中使用全自动。
+              运行终端命令可以访问工作区之外。默认要求逐条确认，只有显式选择“全自动”才会跳过；不要在不信任的目录中使用全自动。
             </span>
           </li>
           <li>

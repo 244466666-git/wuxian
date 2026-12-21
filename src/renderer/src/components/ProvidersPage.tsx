@@ -255,7 +255,7 @@ function ProviderDialog({
           onChange={(event) => setApiKey(event.target.value)}
         />
         <span className="agc-field__hint agc-field__hint--inline">
-          <ShieldCheck size={13} /> Key 通过 Windows 安全存储加密，只保存在这台电脑。
+          <ShieldCheck size={13} /> Key 通过系统安全存储加密，只保存在这台电脑。
         </span>
         {provider?.hasKey ? (
           <label className="agc-inline-check">

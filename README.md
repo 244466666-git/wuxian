@@ -79,20 +79,37 @@ dist/Wuxian-Setup-0.5.0.exe
 
 ## 编辑与构建
 
-要求 Windows 10/11 x64、Node.js 22+，推荐使用 pnpm。
+要求 Node.js 22+，推荐使用 pnpm。源码可在 Windows、macOS、Linux 上开发与运行：
 
-```powershell
+- **Windows 10/11 x64**：命令由 PowerShell 执行，打包为 NSIS 安装包。
+- **Linux x64**：命令由登录 Bash 执行（没有 `/bin/bash` 时用 `/bin/sh`），打包为 AppImage 与 deb。
+- **macOS（Apple Silicon 与 Intel 通用包）**：命令由登录 Bash 执行，打包为 dmg 与 zip。
+
+```bash
 pnpm install
 # 如果安装脚本没有自动下载 Electron 运行时：
 node node_modules/electron/install.js
 
-pnpm dev          # 开发模式（HMR）
-pnpm build        # 构建主进程、预加载与渲染页面
-pnpm test         # Vitest 单元与集成测试
-pnpm test:e2e     # Playwright 驱动 Electron 的端到端测试
-pnpm package      # 构建 Windows NSIS 安装包
-pnpm package:dir  # 只构建 win-unpacked 目录
+pnpm dev               # 开发模式（HMR）
+pnpm build             # 构建主进程、预加载与渲染页面
+pnpm typecheck         # TypeScript 类型检查
+pnpm test              # Vitest 单元与集成测试
+pnpm test:e2e          # Playwright 驱动 Electron 的端到端测试
+pnpm package           # 构建 Windows NSIS 安装包
+pnpm package:dir       # 只构建 win-unpacked 目录
+pnpm package:linux     # 构建 Linux x64 AppImage + deb（建议在 Linux 上执行）
+pnpm package:linux:dir # 只构建 linux-unpacked 目录
+pnpm package:mac:dir   # 构建 macOS 通用 .app（建议在 macOS 上执行）
+pnpm package:mac       # 在 macOS 上用已配置的开发者证书打包 dmg + zip
 ```
+
+跨平台打包说明：
+
+- 产物在 `dist/` 下。deb/AppImage 与 dmg 依赖对应平台的工具链（尤其 dmg 需要 macOS 的 `hdiutil`），完整安装包建议在各自平台上构建，或使用仓库自带的 GitHub Actions 工作流 `.github/workflows/build-desktop.yml`：推送 `cross-platform-0.5.0` 分支（或以 `v*-crossplatform*` 命名的标签）会自动运行；合并到默认分支后也可以在 Actions 页面手动运行 `workflow_dispatch`。构建成功后，Linux 的 AppImage/deb 与 macOS 的 dmg/zip 会分别发布为两个独立的预发布 Release（例如 `v0.5.0-linux-x64`、`v0.5.0-macos-universal`，标记为 pre-release，因此不会顶替原有的正式版 Release），同时也会作为 Actions Artifacts 保留。
+- macOS 没有配置开发者证书时，可在 macOS 上执行 `CSC_IDENTITY_AUTO_DISCOVERY=false pnpm package:mac:dir` 后再运行 `bash scripts/package-mac-adhoc.sh`，它会做 ad-hoc 签名并生成 `dist/artifacts/Wuxian-<版本>-mac-universal.dmg` 与同名 `.zip`。这种包只适合本机或可信分发；首次打开若被 Gatekeeper 拦截，可右键“打开”，或执行 `xattr -dr com.apple.quarantine /Applications/无限.app`。公开分发仍需 Apple Developer ID 签名与公证。
+- Linux 上 API Key 的加密存储依赖系统密钥环（gnome-keyring / KWallet）。部分 Ubuntu 24.04+ 系统会限制 AppImage 的沙箱，此时可用 `--no-sandbox` 启动 AppImage，或改用 deb 安装版。
+- Windows 上旧版本保存的 API Key 不会随安装包迁移到新平台，需要在新平台上重新填写；旧群聊记录与工作区快照如要迁移只能手动复制 Electron 的 userData 目录，且其中记录的 Windows 路径在新平台上可能失效。
+- 各平台的命令执行分别是 PowerShell（Windows）与登录 Bash（macOS/Linux），这是对原有命令工具的原生跨平台适配；原 Windows 上的 `.exe` 或 PowerShell 脚本本身不能直接在这些系统上运行。
 
 网络访问 npm / GitHub 较慢时，可以给 Electron 下载设置镜像，例如：
 

@@ -8,6 +8,8 @@ import type { ProviderRecord, Store } from './store'
 import { formatError, hashText, newId, truncateText } from './util'
 import { Workspace } from './workspace'
 
+const COMMAND_SHELL = process.platform === 'win32' ? 'PowerShell' : 'Bash'
+
 export interface UsageSummary {
   inputTokens?: number
   outputTokens?: number
@@ -343,10 +345,9 @@ export class AgentRunner {
           )
       }),
       run_command: tool({
-        description:
-          '在群工作区内用 PowerShell 运行一条命令并返回退出码和输出。命令以工作区为当前目录，但 PowerShell 本身不是硬沙箱。适合运行测试、构建、搜索命令等。',
+        description: `在群工作区内用 ${COMMAND_SHELL} 运行一条命令并返回退出码和输出。命令以工作区为当前目录，但 ${COMMAND_SHELL} 本身不是硬沙箱。适合运行测试、构建、搜索命令等。`,
         inputSchema: z.object({
-          command: z.string().min(1).describe('要执行的 PowerShell 命令'),
+          command: z.string().min(1).describe(`要执行的 ${COMMAND_SHELL} 命令`),
           cwd: z.string().optional().describe('命令的工作目录，省略表示工作区根目录')
         }),
         execute: async (args, options) =>

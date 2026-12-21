@@ -5,7 +5,9 @@ export function createSecretCodec(): SecretCodec {
   return {
     encrypt(plain: string): string {
       if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error('系统安全存储不可用，无法保存 API Key。请检查 Windows 凭据服务后重试。')
+        throw new Error(
+          '系统安全存储不可用，无法保存 API Key。请检查系统凭据服务（Windows 凭据管理器 / macOS 钥匙串 / Linux 密钥环，如 gnome-keyring 或 KWallet）后重试。'
+        )
       }
       return `v1:${safeStorage.encryptString(plain).toString('base64')}`
     },

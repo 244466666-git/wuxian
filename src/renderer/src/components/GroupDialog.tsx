@@ -413,7 +413,7 @@ export function GroupDialog({
                 {autoAcknowledged ? <Check size={13} /> : null}
               </span>
               <span>
-                我理解：全自动模式会跳过工具确认，成员可以修改工作区文件并运行任意 PowerShell
+                我理解：全自动模式会跳过工具确认，成员可以修改工作区文件并运行任意终端
                 命令；命令可能访问工作区外，应用不是操作系统级沙箱。请只在你信任的工作区和模型上使用。
               </span>
             </label>
