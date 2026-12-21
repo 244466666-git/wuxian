@@ -45,6 +45,9 @@ if (!asciiPath) {
 run([
   electronBuilder,
   ...builderArgs,
+  // 只在本机/CI 生成安装包，不交给 electron-builder 自动发布；发布由工作流里的 gh 明确完成。
+  // 也避免它在 CI 中隐式开启发布流程，导致缺少 GH_TOKEN 时打包失败。
+  '--publish', 'never',
   ...(asciiPath ? [] : [`--config.directories.output=${buildOutput}`])
 ])
 
