@@ -1,0 +1,48 @@
+import { spawnSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const root = process.cwd()
+const mode = process.argv[2] === 'dir' ? 'dir' : 'nsis'
+const env = { ...process.env }
+delete env.ELECTRON_RUN_AS_NODE
+
+function run(args) {
+  const result = spawnSync(process.execPath, args, { cwd: root, env, stdio: 'inherit' })
+  if (result.error) {
+    console.error(result.error.message)
+    process.exit(1)
+  }
+  if (result.status !== 0) process.exit(result.status ?? 1)
+}
+
+const electronVite = join(root, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js')
+const electronBuilder = join(root, 'node_modules', 'electron-builder', 'cli.js')
+const asciiPath = !/[^\x00-\x7F]/.test(root)
+const buildOutput = asciiPath ? join(root, 'dist') : join(tmpdir(), 'ai-group-chat-dist')
+
+run([electronVite, 'build'])
+
+if (!asciiPath) {
+  rmSync(buildOutput, { recursive: true, force: true })
+  mkdirSync(buildOutput, { recursive: true })
+}
+
+run([
+  electronBuilder,
+  '--win',
+  ...(mode === 'nsis' ? ['nsis'] : ['--dir']),
+  ...(asciiPath ? [] : [`--config.directories.output=${buildOutput}`])
+])
+
+if (!asciiPath) {
+  const target = join(root, 'dist')
+  mkdirSync(target, { recursive: true })
+  for (const name of readdirSync(buildOutput)) {
+    const source = join(buildOutput, name)
+    if (!existsSync(source)) continue
+    cpSync(source, join(target, name), { recursive: true, force: true })
+  }
+  console.log(`\n构建产物已复制到 ${target}`)
+}
