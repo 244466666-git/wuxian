@@ -1,0 +1,185 @@
+/* -------------------------------------------------------------------------- */
+/* Resizable workspace and aside panes                                        */
+/* -------------------------------------------------------------------------- */
+
+.agc-chat-layout {
+  display: grid;
+  grid-template-columns: var(--agc-group-list-width, 292px) var(--agc-split-size, 8px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.agc-chat-layout.has-aside {
+  grid-template-columns:
+    var(--agc-group-list-width, 292px) var(--agc-split-size, 8px) minmax(0, 1fr)
+    var(--agc-split-size, 8px) var(--agc-aside-width, 300px);
+}
+
+.agc-chat-layout > .agc-group-list {
+  flex: none;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  border-right: 0;
+  overflow: hidden;
+}
+
+.agc-chat-layout > .agc-chat-layout__center {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.agc-chat-layout__center > .agc-chat,
+.agc-chat-layout__center > .agc-chat-empty-panel,
+.agc-chat-layout__center > .agc-onboarding {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.agc-chat-layout > .agc-group-aside {
+  display: flex;
+  flex: none;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 12px;
+  border-left: 0;
+}
+
+.agc-chat-layout .agc-aside-panes {
+  display: grid;
+  grid-template-rows:
+    var(--agc-info-height, 180px) var(--agc-split-size, 8px)
+    var(--agc-work-height, 130px) var(--agc-split-size, 8px) minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.agc-chat-layout .agc-aside-pane {
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.agc-chat-layout .agc-aside-pane--members {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agc-chat-layout .agc-aside-pane > .agc-aside-section {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--panel);
+}
+
+.agc-chat-layout .agc-aside-pane--info > .agc-aside-section,
+.agc-chat-layout .agc-aside-pane--work > .agc-aside-section {
+  min-height: 100%;
+}
+
+.agc-chat-layout .agc-aside-pane--info > .agc-aside-section {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--accent) 10%, var(--panel)), var(--panel) 65%);
+}
+
+.agc-chat-layout .agc-aside-pane--members > .agc-aside-section {
+  flex: 0 0 auto;
+}
+
+/* A slim hit area keeps the columns and aside rows independently resizable. */
+
+.agc-split-handle {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  transition: background-color 0.15s ease;
+}
+
+.agc-split-handle--vertical {
+  width: 100%;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.agc-split-handle--horizontal {
+  width: 100%;
+  height: 100%;
+  cursor: row-resize;
+}
+
+.agc-split-handle__line {
+  display: block;
+  flex: none;
+  border-radius: 999px;
+  background: var(--border);
+  pointer-events: none;
+  transition: background-color 0.15s ease;
+}
+
+.agc-split-handle--vertical .agc-split-handle__line {
+  width: 1px;
+  height: 100%;
+}
+
+.agc-split-handle--horizontal .agc-split-handle__line {
+  width: 100%;
+  height: 1px;
+}
+
+.agc-split-handle:hover,
+.agc-split-handle.is-dragging,
+.agc-split-handle:focus-visible {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.agc-split-handle:hover .agc-split-handle__line,
+.agc-split-handle.is-dragging .agc-split-handle__line,
+.agc-split-handle:focus-visible .agc-split-handle__line {
+  background: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.agc-split-handle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.agc-chat-layout.is-resizing-columns,
+.agc-chat-layout.is-resizing-columns * {
+  cursor: col-resize !important;
+}
+
+.agc-chat-layout .agc-group-aside.is-resizing-rows,
+.agc-chat-layout .agc-group-aside.is-resizing-rows * {
+  cursor: row-resize !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agc-split-handle,
+  .agc-split-handle__line {
+    transition: none;
+  }
+}

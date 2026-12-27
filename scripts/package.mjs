@@ -21,6 +21,8 @@ const electronVite = join(root, 'node_modules', 'electron-vite', 'bin', 'electro
 const electronBuilder = join(root, 'node_modules', 'electron-builder', 'cli.js')
 const asciiPath = !/[^\x00-\x7F]/.test(root)
 const buildOutput = asciiPath ? join(root, 'dist') : join(tmpdir(), 'ai-group-chat-dist')
+const localElectronDist = join(root, 'node_modules', 'electron', 'dist')
+const electronDist = process.env.ELECTRON_DIST || (existsSync(localElectronDist) ? localElectronDist : '')
 
 run([electronVite, 'build'])
 
@@ -33,7 +35,8 @@ run([
   electronBuilder,
   '--win',
   ...(mode === 'nsis' ? ['nsis'] : ['--dir']),
-  ...(asciiPath ? [] : [`--config.directories.output=${buildOutput}`])
+  ...(asciiPath ? [] : [`--config.directories.output=${buildOutput}`]),
+  ...(electronDist ? [`--config.electronDist=${electronDist}`] : [])
 ])
 
 if (!asciiPath) {

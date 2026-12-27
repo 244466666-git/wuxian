@@ -296,10 +296,53 @@ export function Markdown({ children, className }: { children: string; className?
 // Modals
 // ---------------------------------------------------------------------------
 
+const MODAL_FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+  '[contenteditable="true"]'
+].join(',')
+
+function isVisibleFocusable(element: HTMLElement): boolean {
+  return element.getClientRects().length > 0
+}
+
+function modalFocusables(panel: HTMLElement): HTMLElement[] {
+  const base = Array.from(panel.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR)).filter(
+    isVisibleFocusable
+  )
+  const ordered: HTMLElement[] = []
+  for (const element of base) {
+    ordered.push(element)
+    // Reasoning effort choices are portaled to <body>; insert those choices right after
+    // their trigger so Tab keeps a natural order while the menu is open.
+    if (element.getAttribute('aria-expanded') !== 'true') continue
+    const controls = element.getAttribute('aria-controls')
+    if (!controls) continue
+    const popup = document.getElementById(controls)
+    if (!popup || !popup.classList.contains('agc-reasoning-menu')) continue
+    for (const item of Array.from(popup.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR))) {
+      if (isVisibleFocusable(item)) ordered.push(item)
+    }
+  }
+  return ordered
+}
+
+function modalOwnsMenu(panel: HTMLElement, menu: HTMLElement): boolean {
+  if (!menu.id) return false
+  return Array.from(panel.querySelectorAll<HTMLElement>('[aria-controls]')).some(
+    (trigger) => trigger.getAttribute('aria-controls') === menu.id
+  )
+}
+
 export function Modal({
   open,
   title,
   subtitle,
+  eyebrow,
   onClose,
   children,
   footer,
@@ -308,27 +351,99 @@ export function Modal({
   open: boolean
   title: string
   subtitle?: string
+  eyebrow?: ReactNode
   onClose: () => void
   children: ReactNode
   footer?: ReactNode
   size?: 'sm' | 'md' | 'lg'
 }): React.JSX.Element | null {
   const onCloseRef = useRef(onClose)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
+  const wasOpenRef = useRef(false)
+
+  // Capture the opener while rendering the opened state, before an autoFocus field
+  // inside the portal takes focus.
+  if (open !== wasOpenRef.current) {
+    wasOpenRef.current = open
+    if (open) {
+      const active = document.activeElement
+      openerRef.current =
+        active instanceof HTMLElement && active !== document.body ? active : null
+    }
+  }
+
   useEffect(() => {
     onCloseRef.current = onClose
   }, [onClose])
 
   useEffect(() => {
     if (!open) return
+    const panel = panelRef.current
+    if (!panel) return
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
+
+    const focusInitial = (): void => {
+      const active = document.activeElement
+      const activeMenu = active instanceof Element ? active.closest('.agc-reasoning-menu') : null
+      if (
+        (active instanceof Node && panel.contains(active)) ||
+        (activeMenu instanceof HTMLElement && modalOwnsMenu(panel, activeMenu))
+      ) {
+        return
+      }
+      const body = panel.querySelector<HTMLElement>('.agc-modal__body')
+      const footer = panel.querySelector<HTMLElement>('.agc-modal__footer')
+      const initial =
+        (body ? modalFocusables(body)[0] : undefined) ??
+        (footer ? modalFocusables(footer)[0] : undefined) ??
+        modalFocusables(panel)[0] ??
+        panel
+      initial.focus({ preventScroll: true })
+    }
+
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') onCloseRef.current()
+      if (event.key !== 'Tab') return
+      const active = document.activeElement
+      const activeMenu =
+        active instanceof Element ? active.closest<HTMLElement>('.agc-reasoning-menu') : null
+      const inPanel = active instanceof Node && panel.contains(active)
+      const inOwnedMenu = activeMenu !== null && modalOwnsMenu(panel, activeMenu)
+      const focusables = modalFocusables(panel)
+      if (!inPanel && !inOwnedMenu) {
+        event.preventDefault()
+        ;(focusables[0] ?? panel).focus()
+        return
+      }
+      if (!focusables.length) {
+        event.preventDefault()
+        panel.focus()
+        return
+      }
+      const index = focusables.indexOf(active as HTMLElement)
+      if (index === -1) {
+        event.preventDefault()
+        ;(event.shiftKey ? focusables[focusables.length - 1] : focusables[0]).focus()
+        return
+      }
+      if (!event.shiftKey && index === focusables.length - 1) {
+        event.preventDefault()
+        focusables[0].focus()
+      } else if (event.shiftKey && index === 0) {
+        event.preventDefault()
+        focusables[focusables.length - 1].focus()
+      }
     }
+
+    focusInitial()
     document.addEventListener('keydown', onKeyDown)
     return () => {
       document.removeEventListener('keydown', onKeyDown)
       document.body.style.overflow = previousOverflow
+      const opener = openerRef.current
+      if (opener?.isConnected) opener.focus({ preventScroll: true })
     }
   }, [open])
 
@@ -341,6 +456,7 @@ export function Modal({
       }}
     >
       <div
+        ref={panelRef}
         className={cx('agc-modal', `agc-modal--${size}`)}
         role="dialog"
         aria-modal="true"
@@ -348,7 +464,8 @@ export function Modal({
         tabIndex={-1}
       >
         <header className="agc-modal__header">
-          <div>
+          <div className="agc-modal__heading">
+            {eyebrow ? <span className="agc-modal__eyebrow">{eyebrow}</span> : null}
             <h2>{title}</h2>
             {subtitle ? <p>{subtitle}</p> : null}
           </div>

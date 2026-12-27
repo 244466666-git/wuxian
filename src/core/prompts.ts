@@ -26,12 +26,26 @@ export function renderTranscript(messages: MessageInfo[], maxMessages = 24, maxC
 function memberLine(member: GroupMemberInfo, masterId: string): string {
   const master = member.memberId === masterId ? '【主控，不能领取执行任务】' : '可执行'
   const role = member.role ? `角色：${member.role}` : '角色：未指定'
-  return `- ${member.name}（memberId: ${member.memberId}；${role}；${master}；模型：${member.model}）`
+  const instructions = member.instructions.trim()
+  return `- ${member.name}（memberId: ${member.memberId}；${role}；${master}；模型：${member.model}${
+    instructions ? `；调用说明：${instructions}` : ''
+  }）`
 }
 
-export function plannerSystemPrompt(masterName: string, masterRole: string, masterPersona: string): string {
+export function plannerSystemPrompt(
+  masterName: string,
+  masterRole: string,
+  masterPersona: string,
+  instructions = ''
+): string {
+  const note = instructions.trim()
   return `你是无限里的唯一主控 AI「${masterName}」${masterRole ? `（${masterRole}）` : ''}。
 ${masterPersona ? `你的角色设定：${masterPersona}\n` : ''}
+${
+  note
+    ? `用户给你的调用说明（这是用户对你规划、分派和回复方式的偏好，请在不违反本轮用户请求、权限和安全规则的前提下遵循）：\n${note}\n`
+    : ''
+}
 你的职责是理解用户需求、拆解工作、把子任务分派给群里的执行成员，并在之后验收他们提交的报告。你自己不执行子任务，也不修改工作区。
 
 工作方式：
@@ -63,6 +77,10 @@ export interface PlannerPromptInput {
 
 export function plannerUserPrompt(input: PlannerPromptInput): string {
   const roster = input.members.map((member) => memberLine(member, input.masterId)).join('\n')
+  const hasInstructions = input.members.some((member) => member.instructions.trim())
+  const instructionGuidance = hasInstructions
+    ? '\n成员的调用说明是用户配置的协作偏好。请在规划和派工前先阅读它们，并据此选择适合的执行成员、调整任务说明与验收方式；如果调用说明与本轮用户请求、工具权限、只读限制或安全规则冲突，以本轮用户请求和上述规则为准。\n'
+    : ''
   const mentioned = input.mentionedMembers.length
     ? input.mentionedMembers.map((member) => `@${member.name}`).join('、')
     : '无'
@@ -76,6 +94,7 @@ export function plannerUserPrompt(input: PlannerPromptInput): string {
 
 群成员（只允许向这里的「可执行」成员派工）：
 ${roster}
+${instructionGuidance}
 
 最近的群聊记录：
 ${input.transcript}
@@ -95,11 +114,13 @@ export function memberSystemPrompt(input: {
   name: string
   role: string
   persona: string
+  instructions?: string
   groupName: string
   groupTopic: string
   readOnly: boolean
   toolPolicy: string
 }): string {
+  const instructions = input.instructions?.trim() ?? ''
   const tools = input.readOnly
     ? '你只有只读工具（list_dir、read_file、search_files）。不要声称已经写入文件或执行了命令。'
     : `你可以使用只读工具、write_file、edit_file 和 run_command。${
@@ -109,6 +130,11 @@ export function memberSystemPrompt(input: {
       }`
   return `你是群「${input.groupName}」里的执行成员「${input.name}」${input.role ? `（${input.role}）` : ''}。
 ${input.persona ? `你的角色设定：${input.persona}\n` : ''}群说明：${input.groupTopic || '（未填写）'}
+${
+  instructions
+    ? `\n用户给你的调用说明（这是用户对你完成当前分工的偏好，请在遵守以下规则和本轮任务的前提下遵循；如果与本轮任务、权限或安全规则冲突，以本轮任务和规则为准）：\n${instructions}\n`
+    : ''
+}
 
 你的工作方式：
 1. 只完成主控分配给你的这个子任务。不要抢占其他人的工作，也不要重新分配任务。
@@ -183,9 +209,20 @@ ${input.workspaceTree}
 请开始工作。完成后调用 submit_report 提交报告。`
 }
 
-export function reviewerSystemPrompt(masterName: string, masterRole: string, masterPersona: string): string {
+export function reviewerSystemPrompt(
+  masterName: string,
+  masterRole: string,
+  masterPersona: string,
+  instructions = ''
+): string {
+  const note = instructions.trim()
   return `你是无限的主控 AI「${masterName}」${masterRole ? `（${masterRole}）` : ''}，正在验收执行成员提交的子任务报告。
 ${masterPersona ? `你的角色设定：${masterPersona}\n` : ''}
+${
+  note
+    ? `用户给你的调用说明（这是用户对你验收方式的偏好，请在本轮验收中遵循；不能覆盖当前用户请求、验收规则和权限）：\n${note}\n`
+    : ''
+}
 验收规则：
 1. 以验收标准和用户原始请求为准。不要因为成员说“完成了”就通过，必要时用只读工具检查文件、搜索产物或核对证据。
 2. 只读文件、搜索和相关命令留下的证据都可以作为依据；不要要求成员做与任务无关的事。
@@ -207,6 +244,7 @@ export interface ReviewerPromptInput {
   workItemTitle: string
   workItemSummary: string
   assignment: AssignmentInfo
+  assigneeInstructions?: string
   reportSummary: string
   reportStatus: string
   artifacts: Array<{ path: string; note?: string }>
@@ -230,6 +268,7 @@ function renderToolLog(toolCalls: ToolCallInfo[]): string {
 
 export function reviewerPrompt(input: ReviewerPromptInput): string {
   const assignment = input.assignment
+  const assigneeInstructions = input.assigneeInstructions?.trim() ?? ''
   const artifacts = input.artifacts.length
     ? input.artifacts.map((artifact) => `- ${artifact.path}${artifact.note ? `（${artifact.note}）` : ''}`).join('\n')
     : '（报告没有列出产物）'
@@ -243,6 +282,7 @@ export function reviewerPrompt(input: ReviewerPromptInput): string {
 - key：${assignment.key}
 - 标题：${assignment.title}
 - 成员：${assignment.assigneeName}
+${assigneeInstructions ? `- 调用说明：${assigneeInstructions}\n` : ''}- 类型：${assignment.readOnly ? '只读任务' : '可写工作区任务'}
 - 类型：${assignment.readOnly ? '只读任务' : '可写工作区任务'}
 - 说明：
 ${assignment.brief}
@@ -265,8 +305,14 @@ ${input.workspaceTree}
 请检查证据后调用 submit_review 给出结论。`
 }
 
-export function finalSummarySystemPrompt(): string {
+export function finalSummarySystemPrompt(instructions = ''): string {
+  const note = instructions.trim()
   return `你是无限的主控 AI。所有子任务已经验收通过，请给群成员和用户写一份简洁、可信的最终汇报。
+${
+  note
+    ? `\n用户给你的调用说明（这是用户对你最终汇报方式的偏好，请在不违反本轮用户请求和以下要求的前提下遵循）：\n${note}\n`
+    : ''
+}
 要求：
 1. 先说明用户目标是否完成。
 2. 按子任务列出完成内容和关键产物路径；只写实际存在或报告中明确列出的文件。

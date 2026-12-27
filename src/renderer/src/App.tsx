@@ -216,6 +216,7 @@ export function App(): React.JSX.Element {
         agents={agents}
         selectedGroupId={selectedGroupId}
         providerCount={providers.length}
+        providers={providers}
         streams={streamList}
         onSelectGroup={selectGroup}
         onNewGroup={() => setNewGroupOpen(true)}

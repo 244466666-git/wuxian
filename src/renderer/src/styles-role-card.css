@@ -1,0 +1,628 @@
+/* Unified role cards: member grid + chat aside + member detail dialog. */
+
+.agc-role-card-wrap {
+  --agc-role-accent: var(--accent);
+  position: relative;
+  display: flex;
+  min-width: 0;
+  border: 1px solid var(--border);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--agc-role-accent) 6%, transparent) 0%, transparent 34%),
+    var(--panel);
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.agc-role-card-wrap::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  top: 16px;
+  bottom: 16px;
+  left: -1px;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--agc-role-accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+
+.agc-role-card-wrap:hover,
+.agc-role-card-wrap:focus-within {
+  border-color: color-mix(in srgb, var(--agc-role-accent) 34%, var(--border));
+  box-shadow: var(--shadow-soft);
+}
+
+.agc-role-card-wrap:hover {
+  transform: translateY(-1px);
+}
+
+.agc-role-card-wrap:hover::before,
+.agc-role-card-wrap:focus-within::before {
+  opacity: 1;
+}
+
+.agc-role-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 11px;
+  width: 100%;
+  min-width: 0;
+  padding: 16px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agc-role-card__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agc-role-card__eyebrow {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agc-role-card__badge {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.agc-role-card__badge .agc-badge {
+  gap: 4px;
+  padding: 1px 6px;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.agc-role-card__identity {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.agc-role-card__identity > .agc-avatar {
+  flex-shrink: 0;
+}
+
+.agc-role-card__names {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agc-role-card__name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agc-role-card__role {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agc-role-card__sections {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.agc-role-card__section {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.agc-role-card__label {
+  color: var(--faint);
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+}
+
+.agc-role-card__text {
+  display: -webkit-box;
+  min-height: 3.1em;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.agc-role-card__text.is-empty {
+  color: var(--faint);
+}
+
+.agc-role-card__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.agc-role-card__chip {
+  display: block;
+  max-width: 100%;
+  padding: 2px 7px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--panel-2) 72%, transparent);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agc-role-card__chip--model {
+  color: var(--text-soft);
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+
+.agc-role-card__chip--effort {
+  color: var(--text-soft);
+}
+
+.agc-role-card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.agc-role-card__updated {
+  color: var(--faint);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.agc-role-card__open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: nowrap;
+  transition: color 0.18s ease;
+}
+
+.agc-role-card__open svg {
+  transition: transform 0.18s ease;
+}
+
+.agc-role-card:hover .agc-role-card__open,
+.agc-role-card:focus-visible .agc-role-card__open {
+  color: var(--text-soft);
+}
+
+.agc-role-card:hover .agc-role-card__open svg {
+  transform: translateX(2px);
+}
+
+/* The delete affordance is a sibling of the open button, never nested in it. */
+.agc-role-card__delete {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--faint);
+  opacity: 0.72;
+  transition:
+    opacity 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.agc-role-card__delete:hover,
+.agc-role-card__delete:focus-visible {
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+  opacity: 1;
+}
+
+.agc-role-card-wrap.is-deletable .agc-role-card__top {
+  padding-right: 26px;
+}
+
+/* Grid cards on MembersPage. */
+
+.agc-card-grid--members {
+  grid-template-columns: repeat(auto-fill, minmax(300px, 338px));
+  gap: 14px;
+}
+
+.agc-role-card-wrap--grid {
+  border-radius: 16px;
+}
+
+.agc-role-card-wrap--grid .agc-role-card {
+  padding: 16px;
+}
+
+.agc-role-card-wrap--grid .agc-role-card__chips,
+.agc-role-card-wrap--grid .agc-role-card__foot {
+  display: none;
+}
+
+.agc-role-card-wrap--grid .agc-role-card__text {
+  display: block;
+  min-height: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Short inline list in the chat aside. */
+
+.agc-aside-members {
+  gap: 8px;
+}
+
+.agc-role-card-wrap--aside {
+  border-radius: 12px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--agc-role-accent) 5%, transparent) 0%, transparent 36%),
+    color-mix(in srgb, var(--panel-2) 68%, var(--panel));
+}
+
+.agc-role-card-wrap--aside::before {
+  top: 10px;
+  bottom: 10px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card {
+  gap: 4px;
+  padding: 10px 11px 8px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__top {
+  gap: 6px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__eyebrow {
+  font-size: 8.5px;
+  letter-spacing: 0.07em;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__badge .agc-badge {
+  gap: 3px;
+  padding: 0 5px;
+  font-size: 8.5px;
+  line-height: 1.55;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__identity {
+  gap: 9px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__name {
+  font-size: 12.5px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__role {
+  font-size: 10px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__sections {
+  gap: 5px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__section {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__label {
+  flex: 0 0 auto;
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__text {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  font-size: 10.5px;
+  line-height: 1.55;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__chips {
+  gap: 4px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__chip {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 9px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__foot {
+  display: none;
+  gap: 6px;
+  padding-top: 7px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__updated {
+  font-size: 8.5px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__open {
+  gap: 3px;
+  font-size: 9px;
+}
+
+.agc-role-card-wrap--aside .agc-role-card__open svg {
+  width: 10px;
+  height: 10px;
+}
+
+/* Role detail / create dialog. */
+
+.agc-modal__heading {
+  min-width: 0;
+}
+
+.agc-modal__eyebrow {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--faint);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  line-height: 1.4;
+}
+
+.agc-role-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.agc-role-detail .agc-field {
+  gap: 6px;
+  margin-bottom: 0;
+}
+
+.agc-role-detail > .agc-notice,
+.agc-role-detail > .agc-form-error {
+  margin-bottom: 0;
+}
+
+.agc-role-detail__meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px 14px;
+  min-width: 0;
+}
+
+.agc-role-detail__meta > .agc-field {
+  min-width: 0;
+}
+
+.agc-role-detail__meta .agc-field__label {
+  line-height: 1.45;
+}
+
+.agc-role-detail__meta .agc-reasoning-trigger--field {
+  display: flex;
+  justify-content: flex-start;
+  gap: 7px;
+  width: 100%;
+  min-height: 39px;
+  padding: 8px 11px;
+  font-size: 11.5px;
+}
+
+.agc-role-detail__meta .agc-reasoning-trigger--field strong {
+  font-size: 12px;
+}
+
+.agc-role-detail__meta .agc-reasoning-trigger__chevron {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.agc-role-detail__colors .agc-color-dot {
+  transition:
+    transform 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.agc-role-detail__colors .agc-color-dot:hover {
+  transform: translateY(-1px);
+}
+
+.agc-role-detail__instructions {
+  min-height: 62px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.agc-role-detail__archive {
+  margin-top: 2px;
+  padding: 12px 13px 11px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+}
+
+.agc-role-detail__kicker {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--faint);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  line-height: 1.4;
+}
+
+.agc-role-detail__archive dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+}
+
+.agc-role-detail__archive dl > div {
+  min-width: 0;
+}
+
+.agc-role-detail__archive dt {
+  color: var(--faint);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.agc-role-detail__archive dd {
+  margin: 3px 0 0;
+  color: var(--text-soft);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.agc-role-detail__archive dd code {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+  word-break: break-all;
+}
+
+.agc-role-detail__sync {
+  flex: 1 1 190px;
+  align-self: center;
+  margin-right: auto;
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.agc-role-detail__discard {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.agc-role-detail__discard > span:first-child {
+  flex: 1 1 150px;
+}
+
+.agc-role-detail__discard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* The app window can shrink to 1120px; keep the member cards readable there. */
+@media (max-width: 1180px) {
+  .agc-card-grid--members {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .agc-role-detail__meta {
+    grid-template-columns: 1fr;
+  }
+
+  .agc-role-detail__archive dl {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .agc-role-detail__sync {
+    flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agc-role-card-wrap,
+  .agc-role-card-wrap::before,
+  .agc-role-card__open,
+  .agc-role-card__open svg,
+  .agc-role-card__delete,
+  .agc-role-detail__colors .agc-color-dot {
+    transition: none;
+  }
+
+  .agc-role-card-wrap:hover,
+  .agc-role-card:hover .agc-role-card__open svg,
+  .agc-role-detail__colors .agc-color-dot:hover {
+    transform: none;
+  }
+}

@@ -8,10 +8,12 @@ const members: GroupMemberInfo[] = [
     name: '主控',
     role: '主控',
     persona: '',
+    instructions: '',
     model: 'master-model',
     providerName: 'Mock',
     reasoningEffort: 'auto',
     avatarColor: '#5B8CFF',
+    updatedAt: '2026-01-01T00:00:00.000Z',
     isMaster: true
   },
   {
@@ -19,10 +21,12 @@ const members: GroupMemberInfo[] = [
     name: '执行者',
     role: '工程师',
     persona: '',
+    instructions: '',
     model: 'worker-model',
     providerName: 'Mock',
     reasoningEffort: 'auto',
     avatarColor: '#35A37A',
+    updatedAt: '2026-01-01T00:00:00.000Z',
     isMaster: false
   },
   {
@@ -30,10 +34,12 @@ const members: GroupMemberInfo[] = [
     name: '另一位执行者',
     role: '评审',
     persona: '',
+    instructions: '',
     model: 'worker-model',
     providerName: 'Mock',
     reasoningEffort: 'auto',
     avatarColor: '#8B6CEF',
+    updatedAt: '2026-01-01T00:00:00.000Z',
     isMaster: false
   }
 ]

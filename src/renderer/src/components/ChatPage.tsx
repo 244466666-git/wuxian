@@ -1,4 +1,12 @@
-import { useMemo, useState } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent
+} from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2,
@@ -19,7 +27,6 @@ import {
   Square,
   UsersRound
 } from 'lucide-react'
-import type { ReasoningEffort } from '../../../shared/reasoning'
 import type {
   AgentPublic,
   GroupDetail,
@@ -28,6 +35,7 @@ import type {
   GroupMemberInfo,
   LastMessageInfo,
   MessageInfo,
+  ProviderPublic,
   WorkItemInfo,
   WorkItemStatus
 } from '../../../shared/types'
@@ -43,11 +51,26 @@ import {
   type LiveStream
 } from '../api'
 import { useApiMutation } from '../hooks'
+import {
+  SPLIT_HANDLE_SIZE,
+  clampNumber,
+  columnWidthAfterDrag,
+  keyboardResizeStep,
+  loadWorkspaceLayout,
+  resolveAsideRows,
+  resolveWorkspaceColumns,
+  writeWorkspaceLayout,
+  type ColumnResizeTarget,
+  type WorkspaceLayoutPreferences
+} from '../layout'
 import { ApprovalCard } from './ApprovalCard'
 import { Composer } from './Composer'
 import { GroupDialog } from './GroupDialog'
+import { GroupQuickControls } from './GroupQuickControls'
+import { MemberCardDialog } from './MemberCardDialog'
 import { MessageList, type PlanActions } from './Messages'
-import { ReasoningEffortControl, reasoningEffortLabel } from './ReasoningEffortControl'
+import { RoleCard } from './RoleCard'
+import { SplitHandle } from './SplitHandle'
 import {
   Avatar,
   BrandMark,
@@ -66,6 +89,7 @@ import { WorkspaceFile } from './WorkspaceFile'
 interface ChatPageProps {
   groups: GroupListItem[]
   agents: AgentPublic[]
+  providers: ProviderPublic[]
   selectedGroupId: string | null
   providerCount: number
   streams: LiveStream[]
@@ -76,6 +100,32 @@ interface ChatPageProps {
 }
 
 const UNRESOLVED: WorkItemStatus[] = ['awaiting_approval', 'active', 'finalizing', 'needs_attention']
+
+type AsideRowResizeTarget = 'info' | 'work'
+
+interface ColumnDragState {
+  target: ColumnResizeTarget
+  pointerId: number
+  startX: number
+  startValue: number
+  min: number
+  max: number
+  basePreferences: WorkspaceLayoutPreferences
+  latestPreferences: WorkspaceLayoutPreferences
+  moved: boolean
+}
+
+interface RowDragState {
+  target: AsideRowResizeTarget
+  pointerId: number
+  startY: number
+  startValue: number
+  min: number
+  max: number
+  basePreferences: WorkspaceLayoutPreferences
+  latestPreferences: WorkspaceLayoutPreferences
+  moved: boolean
+}
 
 function latestUnresolved(items: WorkItemInfo[]): WorkItemInfo | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {
@@ -120,7 +170,7 @@ function GroupList({
     <aside className="agc-group-list">
       <div className="agc-group-list__header">
         <div>
-          <span className="agc-eyebrow">Workspace</span>
+          <span className="agc-eyebrow">消息</span>
           <h1>群聊</h1>
         </div>
         <Button variant="primary" size="sm" onClick={onNewGroup}>
@@ -359,23 +409,154 @@ function GroupAside({
   detail,
   currentWork,
   onOpenAssignment,
+  onOpenMember,
   onOpenSettings,
-  onOpenWorkspace
+  onOpenWorkspace,
+  preferences,
+  onPreferencesChange
 }: {
   detail: GroupDetail
   currentWork: WorkItemInfo | null
   onOpenAssignment: (assignmentId: string) => void
+  onOpenMember: (memberId: string) => void
   onOpenSettings: () => void
   onOpenWorkspace: () => void
+  preferences: WorkspaceLayoutPreferences
+  onPreferencesChange: (preferences: WorkspaceLayoutPreferences, persist: boolean) => void
 }): React.JSX.Element {
+  const panesRef = useRef<HTMLDivElement>(null)
+  const [panesHeight, setPanesHeight] = useState(0)
+  const [activeRowDrag, setActiveRowDrag] = useState<AsideRowResizeTarget | null>(null)
+  const rowDragRef = useRef<RowDragState | null>(null)
+  const rows = resolveAsideRows(panesHeight, preferences)
+
+  useEffect(() => {
+    const node = panesRef.current
+    if (!node) return
+    const measure = (): void => {
+      const next = node.clientHeight
+      setPanesHeight((previous) => (Math.abs(previous - next) < 0.5 ? previous : next))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (!activeRowDrag) return
+    const previousCursor = document.body.style.cursor
+    const previousUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'row-resize'
+    document.body.style.userSelect = 'none'
+    const stop = (): void => finishRowDrag()
+    window.addEventListener('blur', stop)
+    return () => {
+      window.removeEventListener('blur', stop)
+      document.body.style.cursor = previousCursor
+      document.body.style.userSelect = previousUserSelect
+    }
+  }, [activeRowDrag])
+
+  function beginRowDrag(target: AsideRowResizeTarget, event: ReactPointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0 || panesHeight <= 0) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+
+    const basePreferences: WorkspaceLayoutPreferences = { ...preferences }
+    const baseRows = resolveAsideRows(panesHeight, basePreferences)
+    rowDragRef.current = {
+      target,
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startValue: target === 'info' ? baseRows.infoHeight : baseRows.workHeight,
+      min: target === 'info' ? baseRows.infoMin : baseRows.workMin,
+      max: target === 'info' ? baseRows.infoMax : baseRows.workMax,
+      basePreferences,
+      latestPreferences: basePreferences,
+      moved: false
+    }
+    setActiveRowDrag(target)
+  }
+
+  function moveRowDrag(event: ReactPointerEvent<HTMLDivElement>): void {
+    const drag = rowDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const delta = Math.round(event.clientY - drag.startY)
+    if (delta === 0 && !drag.moved) return
+    const nextValue = clampNumber(drag.startValue + delta, drag.min, drag.max)
+    const nextPreferences: WorkspaceLayoutPreferences =
+      drag.target === 'info'
+        ? { ...drag.basePreferences, asideInfoHeight: nextValue }
+        : { ...drag.basePreferences, asideWorkHeight: nextValue }
+    drag.latestPreferences = nextPreferences
+    drag.moved = true
+    onPreferencesChange(nextPreferences, false)
+  }
+
+  function finishRowDrag(event?: ReactPointerEvent<HTMLDivElement>): void {
+    const drag = rowDragRef.current
+    if (!drag) return
+    if (event && event.pointerId !== drag.pointerId) return
+    if (drag.moved) onPreferencesChange(drag.latestPreferences, true)
+    rowDragRef.current = null
+    setActiveRowDrag(null)
+    if (event) {
+      try {
+        if (event.currentTarget.hasPointerCapture(drag.pointerId)) {
+          event.currentTarget.releasePointerCapture(drag.pointerId)
+        }
+      } catch {
+        // The pointer can already be released when the window loses focus.
+      }
+    }
+  }
+
+  function handleRowKeyDown(
+    target: AsideRowResizeTarget,
+    event: ReactKeyboardEvent<HTMLDivElement>
+  ): void {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const current = target === 'info' ? rows.infoHeight : rows.workHeight
+    const min = target === 'info' ? rows.infoMin : rows.workMin
+    const max = target === 'info' ? rows.infoMax : rows.workMax
+    let value: number
+    if (event.key === 'ArrowUp') {
+      value = current - keyboardResizeStep(event.shiftKey)
+    } else if (event.key === 'ArrowDown') {
+      value = current + keyboardResizeStep(event.shiftKey)
+    } else if (event.key === 'Home') {
+      value = min
+    } else if (event.key === 'End') {
+      value = max
+    } else {
+      return
+    }
+    event.preventDefault()
+    const nextValue = clampNumber(Math.round(value), min, max)
+    if (Math.abs(nextValue - current) < 0.01) return
+
+    const basePreferences: WorkspaceLayoutPreferences = { ...preferences }
+    const nextPreferences: WorkspaceLayoutPreferences =
+      target === 'info'
+        ? { ...basePreferences, asideInfoHeight: nextValue }
+        : { ...basePreferences, asideWorkHeight: nextValue }
+    onPreferencesChange(nextPreferences, true)
+  }
+
+  function resetRowPreference(target: AsideRowResizeTarget): void {
+    const next = { ...preferences }
+    if (target === 'info') delete next.asideInfoHeight
+    else delete next.asideWorkHeight
+    onPreferencesChange(next, true)
+  }
+
+  const paneStyle = {
+    '--agc-info-height': `${rows.infoHeight}px`,
+    '--agc-work-height': `${rows.workHeight}px`
+  } as CSSProperties
+
   const { group, workItems } = detail
-  const effortMutation = useApiMutation({
-    mutationFn: (input: { id: string; name: string; effort: ReasoningEffort }) =>
-      window.api.agents.setReasoningEffort(input.id, input.effort),
-    successMessage: (_, input) =>
-      `已将「${input.name}」的推理强度设为「${reasoningEffortLabel(input.effort)}」`,
-    invalidate: [['group', group.id], ['agents'], ['groups-list']]
-  })
   const artifacts = new Map<string, { path: string; note?: string }>()
   for (const work of [...workItems].reverse()) {
     for (const assignment of work.assignments) {
@@ -389,10 +570,12 @@ function GroupAside({
   const fileList = [...artifacts.values()].slice(0, 6)
   const latestWork = currentWork ?? [...workItems].reverse().find(() => true) ?? null
   return (
-    <aside className="agc-group-aside">
-      <section className="agc-aside-section">
-        <div className="agc-aside-heading">
-          <h3>群信息</h3>
+    <aside className={cx('agc-group-aside', activeRowDrag && 'is-resizing-rows')}>
+      <div className="agc-aside-panes" ref={panesRef} style={paneStyle}>
+        <div className="agc-aside-pane agc-aside-pane--info">
+          <section className="agc-aside-section">
+            <div className="agc-aside-heading">
+              <h3>群信息</h3>
           <IconButton label="群设置" onClick={onOpenSettings}>
             <Settings size={15} />
           </IconButton>
@@ -408,42 +591,25 @@ function GroupAside({
           <FolderOpen size={15} />
           <span>{group.workspacePath}</span>
         </button>
-      </section>
-
-      <section className="agc-aside-section">
-        <div className="agc-aside-heading">
-          <h3>成员</h3>
-          <span className="agc-aside-count">{group.members.length}</span>
+          </section>
         </div>
-        <div className="agc-aside-members">
-          {group.members.map((member) => (
-            <div key={member.memberId} className="agc-aside-member">
-              <Avatar name={member.name} color={member.avatarColor} size={30} crown={member.isMaster} />
-              <div>
-                <strong>
-                  {member.name}
-                  {member.isMaster ? (
-                    <span className="agc-mini-crown">
-                      <Crown size={10} /> 主控
-                    </span>
-                  ) : null}
-                </strong>
-                <span>{member.isMaster ? member.model : member.role || member.model}</span>
-              </div>
-              <ReasoningEffortControl
-                value={member.reasoningEffort}
-                onChange={(effort) =>
-                  effortMutation.mutate({ id: member.memberId, name: member.name, effort })
-                }
-                disabled={effortMutation.isPending && effortMutation.variables?.id === member.memberId}
-                label={`${member.name} 的推理强度：${reasoningEffortLabel(member.reasoningEffort)}`}
-              />
-            </div>
-          ))}
-        </div>
-      </section>
 
-      <section className="agc-aside-section">
+        <SplitHandle
+          orientation="horizontal"
+          label="调整群信息高度"
+          value={rows.infoHeight}
+          min={rows.infoMin}
+          max={rows.infoMax}
+          valueText={`群信息高度 ${Math.round(rows.infoHeight)} 像素`}
+          dragging={activeRowDrag === 'info'}
+          onResizeStart={(event) => beginRowDrag('info', event)}
+          onResizeMove={moveRowDrag}
+          onResizeEnd={finishRowDrag}
+          onResizeKeyDown={(event) => handleRowKeyDown('info', event)}
+          onResizeReset={() => resetRowPreference('info')}
+        />
+        <div className="agc-aside-pane agc-aside-pane--work">
+          <section className="agc-aside-section">
         <div className="agc-aside-heading">
           <h3>{currentWork ? '当前工作' : '最近任务'}</h3>
         </div>
@@ -473,6 +639,55 @@ function GroupAside({
           <div className="agc-aside-placeholder">还没有工作项。发一条消息，主控会在需要时为你拆解任务。</div>
         )}
       </section>
+        </div>
+
+        <SplitHandle
+          orientation="horizontal"
+          label="调整当前工作高度"
+          value={rows.workHeight}
+          min={rows.workMin}
+          max={rows.workMax}
+          valueText={`当前工作高度 ${Math.round(rows.workHeight)} 像素`}
+          dragging={activeRowDrag === 'work'}
+          onResizeStart={(event) => beginRowDrag('work', event)}
+          onResizeMove={moveRowDrag}
+          onResizeEnd={finishRowDrag}
+          onResizeKeyDown={(event) => handleRowKeyDown('work', event)}
+          onResizeReset={() => resetRowPreference('work')}
+        />
+        <div className="agc-aside-pane agc-aside-pane--members">
+      <section className="agc-aside-section">
+        <div className="agc-aside-heading">
+          <h3>成员</h3>
+          <span className="agc-aside-count">{group.members.length}</span>
+        </div>
+        <div className="agc-aside-members">
+          {group.members.map((member) => (
+            <RoleCard
+              key={member.memberId}
+              variant="aside"
+              card={{
+                id: member.memberId,
+                name: member.name,
+                role: member.role,
+                persona: member.persona,
+                instructions: member.instructions,
+                providerName: member.providerName,
+                model: member.model,
+                reasoningEffort: member.reasoningEffort,
+                avatarColor: member.avatarColor,
+                updatedAt: member.updatedAt
+              }}
+              badge={
+                <StatusBadge tone={member.isMaster ? 'warning' : 'neutral'}>
+                  {member.isMaster ? '主控' : '成员'}
+                </StatusBadge>
+              }
+              onOpen={() => onOpenMember(member.memberId)}
+            />
+          ))}
+        </div>
+      </section>
 
       {fileList.length ? (
         <section className="agc-aside-section">
@@ -491,6 +706,8 @@ function GroupAside({
           </div>
         </section>
       ) : null}
+        </div>
+      </div>
     </aside>
   )
 }
@@ -498,6 +715,7 @@ function GroupAside({
 export function ChatPage({
   groups,
   agents,
+  providers,
   selectedGroupId,
   providerCount,
   streams,
@@ -514,6 +732,53 @@ export function ChatPage({
   const [adjustFeedback, setAdjustFeedback] = useState('')
   const [adjustError, setAdjustError] = useState('')
   const [cancelTarget, setCancelTarget] = useState<WorkItemInfo | null>(null)
+  const [cardMemberId, setCardMemberId] = useState<string | null>(null)
+  const layoutRef = useRef<HTMLDivElement>(null)
+  const columnDragRef = useRef<ColumnDragState | null>(null)
+  const [layoutPreferences, setLayoutPreferences] = useState<WorkspaceLayoutPreferences>(() =>
+    loadWorkspaceLayout()
+  )
+  const [activeColumnDrag, setActiveColumnDrag] = useState<ColumnResizeTarget | null>(null)
+  const [containerWidth, setContainerWidth] = useState(() =>
+    Math.max(0, window.innerWidth - 72)
+  )
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
+
+  useEffect(() => {
+    const node = layoutRef.current
+    const measure = (): void => {
+      setViewportWidth(window.innerWidth)
+      setContainerWidth(node ? node.getBoundingClientRect().width : Math.max(0, window.innerWidth - 72))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    if (node) observer.observe(node)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!activeColumnDrag) return
+    const previousCursor = document.body.style.cursor
+    const previousUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    const stop = (): void => finishColumnDrag()
+    window.addEventListener('blur', stop)
+    return () => {
+      window.removeEventListener('blur', stop)
+      document.body.style.cursor = previousCursor
+      document.body.style.userSelect = previousUserSelect
+    }
+  }, [activeColumnDrag])
+
+  function applyLayoutPreferences(next: WorkspaceLayoutPreferences, persist: boolean): void {
+    setLayoutPreferences(next)
+    if (persist) writeWorkspaceLayout(next)
+  }
 
   const detailQuery = useQuery({
     queryKey: ['group', selectedGroupId],
@@ -555,11 +820,24 @@ export function ChatPage({
   const groupStreams = streams.filter((stream) => stream.groupId === selectedGroupId)
   const planningNow = groupStreams.some((stream) => stream.phase === 'plan')
   const adjustWork = detail?.workItems.find((work) => work.id === adjustTarget) ?? null
+  const cardAgent = cardMemberId ? agents.find((agent) => agent.id === cardMemberId) ?? null : null
   const busyWorkId = approve.isPending
     ? (approve.variables ?? null)
     : requestChanges.isPending
       ? adjustTarget
       : null
+  const showAside = asideOpen && Boolean(group && detail) && !detailQuery.isError
+  const workspaceColumns = resolveWorkspaceColumns({
+    containerWidth,
+    viewportWidth,
+    hasAside: showAside,
+    preferences: layoutPreferences
+  })
+  const layoutStyle = {
+    '--agc-group-list-width': `${workspaceColumns.groupListWidth}px`,
+    '--agc-aside-width': `${workspaceColumns.asideWidth}px`,
+    '--agc-split-size': `${SPLIT_HANDLE_SIZE}px`
+  } as CSSProperties
 
   const planActions: PlanActions = {
     onOpenAssignment,
@@ -574,9 +852,136 @@ export function ChatPage({
 
   function handleSelectGroup(groupId: string | null): void {
     setSettingsOpen(false)
+    setCardMemberId(null)
     setAdjustTarget(null)
     setCancelTarget(null)
     onSelectGroup(groupId)
+  }
+
+  function handleOpenMember(memberId: string): void {
+    const agent = agents.find((item) => item.id === memberId)
+    if (!agent) {
+      toast.error('没有找到这个成员的资料，可能已被删除。')
+      return
+    }
+    setCardMemberId(agent.id)
+  }
+
+  function beginColumnDrag(
+    target: ColumnResizeTarget,
+    event: ReactPointerEvent<HTMLDivElement>
+  ): void {
+    if (event.button !== 0 || containerWidth <= 0) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    columnDragRef.current = {
+      target,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startValue:
+        target === 'groupList' ? workspaceColumns.groupListWidth : workspaceColumns.asideWidth,
+      min: target === 'groupList' ? workspaceColumns.groupListMin : workspaceColumns.asideMin,
+      max: target === 'groupList' ? workspaceColumns.groupListMax : workspaceColumns.asideMax,
+      basePreferences: { ...layoutPreferences },
+      latestPreferences: { ...layoutPreferences },
+      moved: false
+    }
+    setActiveColumnDrag(target)
+  }
+
+  function moveColumnDrag(event: ReactPointerEvent<HTMLDivElement>): void {
+    const drag = columnDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const delta = Math.round(event.clientX - drag.startX)
+    if (delta === 0 && !drag.moved) return
+    const nextValue = columnWidthAfterDrag(
+      drag.target,
+      drag.startValue,
+      delta,
+      drag.min,
+      drag.max
+    )
+    const nextPreferences: WorkspaceLayoutPreferences =
+      drag.target === 'groupList'
+        ? { ...drag.basePreferences, groupListWidth: nextValue }
+        : { ...drag.basePreferences, asideWidth: nextValue }
+    drag.latestPreferences = nextPreferences
+    drag.moved = true
+    applyLayoutPreferences(nextPreferences, false)
+  }
+
+  function finishColumnDrag(event?: ReactPointerEvent<HTMLDivElement>): void {
+    const drag = columnDragRef.current
+    if (!drag) return
+    if (event && event.pointerId !== drag.pointerId) return
+    // The last pointermove can be coalesced or dropped before pointerup.
+    // Use the pointerup position as the authoritative final value.
+    if (event?.type === 'pointerup') {
+      const delta = Math.round(event.clientX - drag.startX)
+      if (delta !== 0 || drag.moved) {
+        const nextValue = columnWidthAfterDrag(
+          drag.target,
+          drag.startValue,
+          delta,
+          drag.min,
+          drag.max
+        )
+        drag.latestPreferences =
+          drag.target === 'groupList'
+            ? { ...drag.basePreferences, groupListWidth: nextValue }
+            : { ...drag.basePreferences, asideWidth: nextValue }
+        drag.moved = true
+      }
+    }
+    if (drag.moved) applyLayoutPreferences(drag.latestPreferences, true)
+    columnDragRef.current = null
+    setActiveColumnDrag(null)
+    if (event) {
+      try {
+        if (event.currentTarget.hasPointerCapture(drag.pointerId)) {
+          event.currentTarget.releasePointerCapture(drag.pointerId)
+        }
+      } catch {
+        // The pointer can already be released when the window loses focus.
+      }
+    }
+  }
+
+  function handleColumnKeyDown(
+    target: ColumnResizeTarget,
+    event: ReactKeyboardEvent<HTMLDivElement>
+  ): void {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const current = target === 'groupList' ? workspaceColumns.groupListWidth : workspaceColumns.asideWidth
+    const min = target === 'groupList' ? workspaceColumns.groupListMin : workspaceColumns.asideMin
+    const max = target === 'groupList' ? workspaceColumns.groupListMax : workspaceColumns.asideMax
+    let value: number
+    if (event.key === 'ArrowLeft') {
+      value = current - keyboardResizeStep(event.shiftKey)
+    } else if (event.key === 'ArrowRight') {
+      value = current + keyboardResizeStep(event.shiftKey)
+    } else if (event.key === 'Home') {
+      value = min
+    } else if (event.key === 'End') {
+      value = max
+    } else {
+      return
+    }
+    event.preventDefault()
+    const nextValue = clampNumber(Math.round(value), min, max)
+    if (Math.abs(nextValue - current) < 0.01) return
+    const nextPreferences: WorkspaceLayoutPreferences =
+      target === 'groupList'
+        ? { ...layoutPreferences, groupListWidth: nextValue }
+        : { ...layoutPreferences, asideWidth: nextValue }
+    applyLayoutPreferences(nextPreferences, true)
+  }
+
+  function resetColumnPreference(target: ColumnResizeTarget): void {
+    const next = { ...layoutPreferences }
+    if (target === 'groupList') delete next.groupListWidth
+    else delete next.asideWidth
+    applyLayoutPreferences(next, true)
   }
 
   async function submitAdjustment(): Promise<void> {
@@ -606,13 +1011,36 @@ export function ChatPage({
   }
 
   return (
-    <div className="agc-chat-layout">
+    <div
+      ref={layoutRef}
+      className={cx(
+        'agc-chat-layout',
+        showAside && 'has-aside',
+        activeColumnDrag && 'is-resizing-columns'
+      )}
+      style={layoutStyle}
+    >
       <GroupList
         groups={groups}
         selectedGroupId={selectedGroupId}
         onSelect={handleSelectGroup}
         onNewGroup={onNewGroup}
       />
+      <SplitHandle
+        orientation="vertical"
+        label="调整群聊列表宽度"
+        value={workspaceColumns.groupListWidth}
+        min={workspaceColumns.groupListMin}
+        max={workspaceColumns.groupListMax}
+        valueText={`群聊列表宽度 ${Math.round(workspaceColumns.groupListWidth)} 像素`}
+        dragging={activeColumnDrag === 'groupList'}
+        onResizeStart={(event) => beginColumnDrag('groupList', event)}
+        onResizeMove={moveColumnDrag}
+        onResizeEnd={finishColumnDrag}
+        onResizeKeyDown={(event) => handleColumnKeyDown('groupList', event)}
+        onResizeReset={() => resetColumnPreference('groupList')}
+      />
+      <div className="agc-chat-layout__center">
 
       {groups.length === 0 ? (
         <Onboarding
@@ -667,7 +1095,17 @@ export function ChatPage({
                 </div>
                 <div className="agc-chat-header__sub">
                   <span className="agc-header-members">
-                    <UsersRound size={12} />
+                    <span className="agc-member-stack" aria-hidden="true">
+                      {group.members.slice(0, 3).map((member) => (
+                        <Avatar
+                          key={member.memberId}
+                          name={member.name}
+                          color={member.avatarColor}
+                          size={18}
+                          className="agc-member-stack__item"
+                        />
+                      ))}
+                    </span>
                     {group.members.length} 位成员
                   </span>
                   <span>{group.topic || '还没有填写群说明'}</span>
@@ -690,6 +1128,8 @@ export function ChatPage({
                 </IconButton>
               </div>
             </header>
+
+            <GroupQuickControls key={group.id} groupId={group.id} mode={group.mode} toolPolicy={group.toolPolicy} />
 
             {unresolved ? (
               <WorkBar
@@ -746,20 +1186,40 @@ export function ChatPage({
               }
             />
           </section>
-
-          {asideOpen ? (
-            <GroupAside
-              detail={detail}
-              currentWork={unresolved}
-              onOpenAssignment={onOpenAssignment}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onOpenWorkspace={() =>
-                void window.api.app.openPath(group.workspacePath).catch((error) => toast.error(getErrorMessage(error)))
-              }
-            />
-          ) : null}
         </>
       )}
+      </div>
+
+      {showAside && group && detail ? (
+        <>
+          <SplitHandle
+            orientation="vertical"
+            label="调整群信息栏宽度"
+            value={workspaceColumns.asideWidth}
+            min={workspaceColumns.asideMin}
+            max={workspaceColumns.asideMax}
+            valueText={`群信息栏宽度 ${Math.round(workspaceColumns.asideWidth)} 像素`}
+            dragging={activeColumnDrag === 'aside'}
+            onResizeStart={(event) => beginColumnDrag('aside', event)}
+            onResizeMove={moveColumnDrag}
+            onResizeEnd={finishColumnDrag}
+            onResizeKeyDown={(event) => handleColumnKeyDown('aside', event)}
+            onResizeReset={() => resetColumnPreference('aside')}
+          />
+          <GroupAside
+            detail={detail}
+            currentWork={unresolved}
+            onOpenAssignment={onOpenAssignment}
+            onOpenMember={handleOpenMember}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenWorkspace={() =>
+              void window.api.app.openPath(group.workspacePath).catch((error) => toast.error(getErrorMessage(error)))
+            }
+            preferences={layoutPreferences}
+            onPreferencesChange={applyLayoutPreferences}
+          />
+        </>
+      ) : null}
 
       {group ? (
         <GroupDialog
@@ -775,6 +1235,17 @@ export function ChatPage({
             handleSelectGroup(null)
           }}
           onGoMembers={() => onNavigate('agents')}
+        />
+      ) : null}
+
+      {cardAgent ? (
+        <MemberCardDialog
+          key={cardAgent.id}
+          agent={cardAgent}
+          providers={providers}
+          onClose={() => setCardMemberId(null)}
+          onSaved={() => setCardMemberId(null)}
+          onNavigate={onNavigate}
         />
       ) : null}
 

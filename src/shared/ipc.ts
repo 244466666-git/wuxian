@@ -6,6 +6,7 @@ export const IPC = {
 
   agentsList: 'agents:list',
   agentsSave: 'agents:save',
+  agentsSetInstructions: 'agents:setInstructions',
   agentsSetReasoningEffort: 'agents:setReasoningEffort',
   agentsRemove: 'agents:remove',
 

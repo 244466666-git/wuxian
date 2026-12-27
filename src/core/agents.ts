@@ -43,6 +43,7 @@ export interface ToolAgentInput {
   maxToolCalls: number
   abortSignal: AbortSignal
   onText?: (text: string) => void
+  onUsage?: (usage: UsageSummary | null) => void
 }
 
 export interface ToolAgentResult {
@@ -62,6 +63,7 @@ export interface CompleteTextInput {
   prompt: string
   abortSignal: AbortSignal
   onText?: (text: string) => void
+  onUsage?: (usage: UsageSummary | null) => void
 }
 
 interface WorkspaceToolOptions {
@@ -84,6 +86,14 @@ function toUsage(usage: unknown): UsageSummary | null {
   return Object.keys(mapped).length ? mapped : null
 }
 
+function reportUsage(input: { onUsage?: (usage: UsageSummary | null) => void }, usage: UsageSummary | null): void {
+  try {
+    input.onUsage?.(usage)
+  } catch {
+    // Usage display is auxiliary and must not interrupt the model stream.
+  }
+}
+
 const EXTRA_TOOL_LIMIT_MESSAGE = '本轮已经达到工具调用次数上限。请停止调用工具，直接给出最终答复或提交报告。'
 
 export class AgentRunner {
@@ -99,6 +109,7 @@ export class AgentRunner {
     let text = ''
     let usage: UsageSummary | null = null
     let streamError: unknown = null
+    let reportedSteps = 0
     try {
       const result = streamText({
         model,
@@ -112,6 +123,9 @@ export class AgentRunner {
         if (part.type === 'text-delta') {
           text += part.text
           input.onText?.(text)
+        } else if (part.type === 'finish-step') {
+          reportedSteps += 1
+          reportUsage(input, toUsage(part.usage))
         } else if (part.type === 'finish') {
           usage = toUsage(part.totalUsage)
         } else if (part.type === 'error') {
@@ -124,6 +138,7 @@ export class AgentRunner {
       if (input.abortSignal.aborted) throw error
       throw error
     }
+    if (reportedSteps === 0) reportUsage(input, usage)
     if (streamError) throw streamError
     return { text, usage }
   }
@@ -138,6 +153,7 @@ export class AgentRunner {
     let toolCount = 0
     let usage: UsageSummary | null = null
     let streamError: unknown = null
+    let reportedSteps = 0
     let text = ''
 
     const describePaths = (path: string): string => path.trim() || '.'
@@ -377,6 +393,9 @@ export class AgentRunner {
         if (part.type === 'text-delta') {
           text += part.text
           input.onText?.(text)
+        } else if (part.type === 'finish-step') {
+          reportedSteps += 1
+          reportUsage(input, toUsage(part.usage))
         } else if (part.type === 'finish') {
           usage = toUsage(part.totalUsage)
         } else if (part.type === 'error') {
@@ -388,6 +407,7 @@ export class AgentRunner {
     } catch (error) {
       throw error
     }
+    if (reportedSteps === 0) reportUsage(input, usage)
     if (streamError) throw streamError
     return { text, terminalAccepted, terminalAttempted, terminalMessage, usage }
   }

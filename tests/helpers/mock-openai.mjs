@@ -49,7 +49,13 @@ function chunk(model, delta, finishReason = null) {
   }
 }
 
-function sendSse(res, model, chunks) {
+function usageForModel(model) {
+  if (model === 'master-model') return { prompt_tokens: 500, completion_tokens: 50, total_tokens: 550 }
+  if (model === 'worker-model') return { prompt_tokens: 300, completion_tokens: 30, total_tokens: 330 }
+  return { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 }
+}
+
+function sendSse(res, model, chunks, usage) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -58,19 +64,31 @@ function sendSse(res, model, chunks) {
   for (const payload of chunks) {
     res.write(`data: ${JSON.stringify(payload)}\n\n`)
   }
+  if (usage) {
+    res.write(
+      `data: ${JSON.stringify({
+        id: `chatcmpl-${Math.random().toString(36).slice(2)}`,
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [],
+        usage
+      })}\n\n`
+    )
+  }
   res.write('data: [DONE]\n\n')
   res.end()
 }
 
-function textResponse(res, model, text) {
+function textResponse(res, model, text, usage) {
   sendSse(res, model, [
     chunk(model, { role: 'assistant', content: '' }),
     chunk(model, { content: text }),
     chunk(model, {}, 'stop')
-  ])
+  ], usage)
 }
 
-function toolResponse(res, model, name, args) {
+function toolResponse(res, model, name, args, usage) {
   const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   sendSse(res, model, [
     chunk(model, { role: 'assistant', content: '' }),
@@ -85,13 +103,13 @@ function toolResponse(res, model, name, args) {
       ]
     }),
     chunk(model, {}, 'tool_calls')
-  ])
+  ], usage)
 }
 
-function planResponse(res, model, body) {
+function planResponse(res, model, body, usage) {
   const workerId = findWorkerMemberId(body)
   if (!workerId) {
-    textResponse(res, model, '我没有找到可派工的执行成员。')
+    textResponse(res, model, '我没有找到可派工的执行成员。', usage)
     return
   }
   const userText = requestText(body)
@@ -109,10 +127,10 @@ function planResponse(res, model, body) {
         acceptance: ['notes.txt 存在且包含群聊用途说明']
       }
     ]
-  })
+  }, usage)
 }
 
-function reportResponse(res, model, body) {
+function reportResponse(res, model, body, usage) {
   const names = toolNames(body)
   if (names.includes('write_file') && !hasToolResult(body)) {
     const reworkRequested = requestText(body).includes('主控上一轮验收意见')
@@ -121,7 +139,7 @@ function reportResponse(res, model, body) {
       content: reworkRequested
         ? '无限：把多个模型拉进一个群，由主控拆解任务并 @ 派工，成员执行，主控验收。\n\n已按主控反馈补充。\n'
         : '无限：把多个模型拉进一个群，由主控拆解任务并 @ 派工，成员执行，主控验收。\n'
-    })
+    }, usage)
     return
   }
   if (hasToolResult(body) && requestText(body).includes('用户拒绝了')) {
@@ -129,42 +147,43 @@ function reportResponse(res, model, body) {
       summary: '写入文件的操作被用户拒绝，无法生成 notes.txt，需要用户决定是否允许写入。',
       status: 'blocked',
       artifacts: []
-    })
+    }, usage)
     return
   }
   toolResponse(res, model, 'submit_report', {
     summary: '已写入 notes.txt，说明这个群聊的用途。',
     status: 'done',
     artifacts: [{ path: 'notes.txt', note: '交付说明' }]
-  })
+  }, usage)
 }
 
-function reviewResponse(res, model, decision) {
+function reviewResponse(res, model, decision, usage) {
   if (decision === 'rework') {
     toolResponse(res, model, 'submit_review', {
       decision: 'rework',
       feedback: '请在文件中补充“已按主控反馈补充”后再提交。'
-    })
+    }, usage)
     return
   }
   if (decision === 'escalate') {
     toolResponse(res, model, 'submit_review', {
       decision: 'escalate',
       feedback: '执行成员的写文件操作被拒绝，需要用户决定是否继续。'
-    })
+    }, usage)
     return
   }
   toolResponse(res, model, 'submit_review', {
     decision: 'accept',
     feedback: '产物已确认，通过验收。'
-  })
+  }, usage)
 }
 
-function summaryResponse(res, model) {
+function summaryResponse(res, model, usage) {
   textResponse(
     res,
     model,
-      '任务已完成。\n\n- 执行成员在群工作区写入了 `notes.txt`，说明了无限的用途。\n- 主控已核对产物并通过验收。\n\n仍需用户注意：无。'
+    '任务已完成。\n\n- 执行成员在群工作区写入了 `notes.txt`，说明了无限的用途。\n- 主控已核对产物并通过验收。\n\n仍需用户注意：无。',
+    usage
   )
 }
 
@@ -205,16 +224,17 @@ export function startMockOpenAI(options = {}) {
     requests.push(body)
     const model = body.model ?? 'mock'
     const names = toolNames(body)
+    const usage = usageForModel(model)
     try {
       if (names.includes('submit_plan')) {
-        planResponse(res, model, body)
+        planResponse(res, model, body, usage)
       } else if (names.includes('submit_report')) {
-        reportResponse(res, model, body)
+        reportResponse(res, model, body, usage)
       } else if (names.includes('submit_review')) {
         const decision = reviewDecisions.length > 1 ? reviewDecisions.shift() : (reviewDecisions[0] ?? 'accept')
-        reviewResponse(res, model, decision)
+        reviewResponse(res, model, decision, usage)
       } else {
-        summaryResponse(res, model)
+        summaryResponse(res, model, usage)
       }
     } catch (error) {
       res.writeHead(500, { 'Content-Type': 'application/json' })

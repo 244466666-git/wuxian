@@ -12,6 +12,7 @@ const api: AppApi = {
   agents: {
     list: () => ipcRenderer.invoke(IPC.agentsList),
     save: (input) => ipcRenderer.invoke(IPC.agentsSave, input),
+    setInstructions: (id, instructions) => ipcRenderer.invoke(IPC.agentsSetInstructions, id, instructions),
     setReasoningEffort: (id, effort) => ipcRenderer.invoke(IPC.agentsSetReasoningEffort, id, effort),
     remove: (id) => ipcRenderer.invoke(IPC.agentsRemove, id)
   },

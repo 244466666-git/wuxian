@@ -3,6 +3,7 @@ import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import type { AppEngine } from '../core/engine'
 import { IPC } from '../shared/ipc'
+import { AGENT_INSTRUCTIONS_MAX_LENGTH } from '../shared/instructions'
 import { REASONING_EFFORTS } from '../shared/reasoning'
 import type {
   AgentInput,
@@ -19,6 +20,7 @@ const flavorSchema = z.enum(['openai', 'anthropic', 'google'])
 const modeSchema = z.enum(['confirm', 'auto'])
 const policySchema = z.enum(['conservative', 'standard', 'auto'])
 const reasoningEffortSchema = z.enum(REASONING_EFFORTS)
+const instructionsSchema = z.string().max(AGENT_INSTRUCTIONS_MAX_LENGTH)
 const idSchema = z.string().min(1).max(200)
 
 const providerInputSchema: z.ZodType<ProviderInput> = z.object({
@@ -44,9 +46,11 @@ const agentInputSchema: z.ZodType<AgentInput> = z.object({
   name: z.string().min(1).max(60),
   role: z.string().max(100),
   persona: z.string().max(6000),
+  instructions: instructionsSchema.optional(),
   providerId: z.string().min(1).max(200),
   model: z.string().min(1).max(300),
   reasoningEffort: reasoningEffortSchema,
+  contextWindow: z.number().int().min(1).max(1_000_000_000).nullable().optional(),
   avatarColor: z.string().max(32)
 })
 
@@ -103,6 +107,9 @@ export function registerIpc(engine: AppEngine, appInfo: AppInfo): void {
 
   ipcMain.handle(IPC.agentsList, async () => engine.listAgents())
   ipcMain.handle(IPC.agentsSave, async (_event, value: unknown) => engine.saveAgent(parse(agentInputSchema, value)))
+  ipcMain.handle(IPC.agentsSetInstructions, async (_event, id: unknown, instructions: unknown) =>
+    engine.setAgentInstructions(parse(idSchema, id), parse(instructionsSchema, instructions))
+  )
   ipcMain.handle(IPC.agentsSetReasoningEffort, async (_event, id: unknown, effort: unknown) =>
     engine.setAgentReasoningEffort(parse(idSchema, id), parse(reasoningEffortSchema, effort))
   )
